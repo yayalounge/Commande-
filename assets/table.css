@@ -1,8 +1,10 @@
-/* Page du client, ouverte par le QR de la table. */
+/* Page du client, ouverte par le QR de la table.
+   v3 : pas de flou en temps réel (backdrop-filter) sur les barres fixes : c'est lui qui faisait saccader le défilement
+   sur les vieux téléphones. Fonds presque opaques à la place, même rendu sur fond noir. */
 .entete {
   position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 1rem;
-  padding: calc(0.8rem + env(safe-area-inset-top)) var(--marge) 0.8rem; background: rgb(5 5 5 / 0.86);
-  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); border-bottom: 1px solid var(--trait);
+  padding: calc(0.8rem + env(safe-area-inset-top)) var(--marge) 0.8rem; background: rgb(5 5 5 / 0.97);
+  border-bottom: 1px solid var(--trait);
 }
 .entete img { width: 5.2rem; height: auto; }
 .table-num { text-align: right; line-height: 1.1; }
@@ -12,7 +14,8 @@
 .bandeau b { color: var(--blanc); font-weight: 500; }
 
 .suivi { margin: 1.2rem var(--marge) 0; display: grid; gap: 0.6rem; }
-.suivi-carte { padding: 0.9rem 1rem; border: 1px solid var(--trait); border-radius: 14px; background: var(--fond-2); animation: entre 0.5s var(--ease) both; }
+.suivi-carte { padding: 0.9rem 1rem; border: 1px solid var(--trait); border-radius: 14px; background: var(--fond-2); }
+.suivi-carte.entre { animation: entre 0.5s var(--ease) both; }
 .suivi-carte header { display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; margin-bottom: 0.35rem; }
 .suivi-carte h3 { font-size: 0.95rem; font-weight: 500; }
 .suivi-carte p { font-size: 0.85rem; color: var(--discret); }
@@ -21,7 +24,7 @@
 
 .rubriques {
   position: sticky; scroll-padding-inline: var(--marge); top: var(--haut-entete, 4.6rem); z-index: 15; display: flex; gap: 0.5rem; overflow-x: auto; scrollbar-width: none;
-  padding: 0.75rem var(--marge); background: rgb(5 5 5 / 0.86); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  padding: 0.75rem var(--marge); background: rgb(5 5 5 / 0.97); -webkit-overflow-scrolling: touch;
   border-bottom: 1px solid var(--trait); scroll-snap-type: x proximity;
 }
 .rubriques::-webkit-scrollbar { display: none; }
@@ -36,10 +39,25 @@
 .rubrique > h2 { font-size: 0.72rem; font-weight: 500; letter-spacing: 0.26em; text-transform: uppercase; color: var(--discret); padding-bottom: 0.6rem; border-bottom: 1px solid var(--trait); }
 .rubrique > .note { font-size: 0.8rem; color: var(--discret); padding-top: 0.6rem; }
 
-.produit { display: grid; grid-template-columns: auto 1fr auto; gap: 0.9rem; align-items: center; padding: 0.9rem 0; border-bottom: 1px solid var(--trait); cursor: pointer; }
+.produit { display: grid; grid-template-columns: auto 1fr auto; gap: 0.9rem; align-items: center; padding: 0.9rem 0; border-bottom: 1px solid var(--trait); cursor: pointer; touch-action: manipulation; }
 .produit:active { background: var(--fond-2); }
 .produit .vignette { width: 4.5rem; height: 4.5rem; border-radius: 12px; overflow: hidden; background: var(--fond-3); }
 .produit .vignette img { width: 100%; height: 100%; object-fit: cover; }
+.produit .infos { min-width: 0; }
+/* − n + sur la carte (articles sans option) ; le − et le nombre n'apparaissent qu'une fois l'article dans le panier. */
+.pas { display: flex; align-items: center; gap: 0.35rem; }
+.pas::before { content: attr(data-n); order: 1; min-width: 1.4rem; text-align: center; font-size: 1rem; font-weight: 500; font-variant-numeric: tabular-nums; }
+.pas .moins { order: 0; }
+.pas .ajouter { order: 2; }
+.pas[data-n=""]::before, .pas:not([data-n])::before { display: none; }
+.moins {
+  width: 2.75rem; height: 2.75rem; border-radius: 50%; border: 1px solid var(--trait-fort); background: transparent; color: var(--blanc);
+  display: none; place-items: center; font-size: 1.35rem; font-weight: 300; line-height: 1; transition: transform 0.15s;
+}
+.moins:active { transform: scale(0.9); }
+.produit.dedans .moins { display: grid; }
+.produit.dedans .pas .ajouter { background: var(--blanc); color: var(--noir); border-color: var(--blanc); }
+.lecture .moins, .lecture .pas::before { display: none !important; }
 .produit.sans-photo { grid-template-columns: 1fr auto; }
 .produit.sans-photo .vignette { display: none; }
 .produit h3 { font-size: 1rem; font-weight: 450; line-height: 1.3; }
@@ -68,16 +86,23 @@
 
 /* Feuilles du bas (article, panier) */
 dialog.feuille {
-  width: 100%; max-width: 34rem; max-height: 88svh; margin: auto auto 0; padding: 0; border: 0; border-top: 1px solid var(--trait-fort);
+  width: 100%; max-width: 34rem; max-height: 88vh; max-height: 88svh; margin: auto auto 0; padding: 0; border: 0; border-top: 1px solid var(--trait-fort);
   border-radius: 22px 22px 0 0; background: var(--fond-2); color: var(--blanc); overflow: hidden; display: flex; flex-direction: column;
+  transition: transform 0.25s var(--ease);
 }
+/* Repli sans <dialog> (iPhone < iOS 15.4) : même feuille, posée en bas, voile maison. */
+dialog.feuille.repli { position: fixed; left: 0; right: 0; bottom: 0; top: auto; z-index: 50; margin: 0 auto; }
+.voile { position: fixed; inset: 0; top: 0; left: 0; right: 0; bottom: 0; z-index: 45; background: rgb(0 0 0 / 0.65); animation: fondu 0.3s; }
+/* Feuille ouverte : la page derrière ne bouge plus (iPhone). */
+body.fige { position: fixed; left: 0; right: 0; overflow: hidden; }
 dialog.feuille:not([open]) { display: none; }
 dialog.feuille[open] { animation: monte 0.38s var(--ease); }
 dialog.feuille::backdrop { background: rgb(0 0 0 / 0.65); animation: fondu 0.3s; }
 @keyframes monte { from { transform: translateY(100%); } }
 @keyframes fondu { from { opacity: 0; } }
 .feuille .poignee { width: 2.6rem; height: 4px; border-radius: 4px; background: var(--trait-fort); margin: 0.6rem auto 0; }
-.feuille .corps { overflow-y: auto; padding: 1rem var(--marge) 1rem; overscroll-behavior: contain; }
+.feuille .corps { overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 1rem var(--marge) 1rem; overscroll-behavior: contain; }
+.feuille .poignee { touch-action: none; }
 .feuille .actions { padding: 0.8rem var(--marge) calc(1rem + env(safe-area-inset-bottom)); border-top: 1px solid var(--trait); display: grid; gap: 0.6rem; }
 .feuille h2 { font-size: 1.35rem; font-weight: 400; font-stretch: 108%; line-height: 1.2; }
 .feuille .desc { color: var(--discret); font-size: 0.88rem; margin-top: 0.3rem; }
@@ -128,3 +153,73 @@ dialog.feuille::backdrop { background: rgb(0 0 0 / 0.65); animation: fondu 0.3s;
 .verif-note { color: var(--discret); font-size: 0.78rem; margin: 1.1rem auto 0; max-width: 34ch; }
 .verif.attente .verif-icone { animation: pouls 1.2s ease-in-out infinite; }
 @keyframes pouls { 50% { opacity: 0.35; transform: translateY(-3px); } }
+
+/* Suivi permanent : pastille en bas, au-dessus du panier quand il est là. */
+.pastille-suivi {
+  position: fixed; left: 0; right: 0; margin: 0 auto; width: fit-content; bottom: calc(1rem + env(safe-area-inset-bottom)); z-index: 29;
+  display: inline-flex; align-items: center; gap: 0.55rem; max-width: calc(100% - 2 * var(--marge)); padding: 0.6rem 1.05rem;
+  border: 1px solid var(--trait-fort); border-radius: 999px; background: rgb(17 17 17 / 0.98); color: var(--texte); font-size: 0.82rem;
+  white-space: nowrap; transition: bottom 0.45s var(--ease);
+  animation: entre 0.5s var(--ease) both;
+}
+.pastille-suivi[hidden] { display: none; }
+.pastille-suivi b { color: var(--blanc); font-weight: 500; }
+body.avec-barre .pastille-suivi { bottom: calc(5.4rem + env(safe-area-inset-bottom)); }
+.pastille-suivi .point { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--discret); animation: pouls 1.6s infinite; }
+.pastille-suivi--validee .point { background: var(--blanc); animation: none; }
+.pastille-suivi--validee { border-color: var(--blanc); }
+.pastille-suivi.longue .point { background: var(--erreur); }
+.pastille-suivi.change { animation: secoue 0.4s var(--ease); }
+@keyframes pouls { 50% { opacity: 0.25; } }
+.suivi-carte .recommander { margin-top: 0.7rem; width: 100%; min-height: 2.8rem; font-size: 0.75rem; }
+.carte { padding-bottom: 12rem; }
+@media (prefers-reduced-motion: reduce) { .pastille-suivi, .pastille-suivi .point { animation: none; } }
+
+/* v3 · Envoi en cours : petit cercle qui tourne dans le bouton */
+.btn.en-cours::before { content: ''; width: 1em; height: 1em; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: tourne 0.8s linear infinite; }
+@keyframes tourne { to { transform: rotate(360deg); } }
+/* Feuille ouverte : le petit message passe en haut, pour ne pas cacher les boutons de la feuille. */
+body.fige .toast { bottom: auto; top: calc(1rem + env(safe-area-inset-top)); transform: translate(-50%, -1rem); }
+body.fige .toast.visible { transform: translate(-50%, 0); }
+
+/* ── v3 · Donner envie : étiquette « Populaire », vitrine des plus commandés, suggestions du panier ── */
+.produit h3 .populaire { display: inline-block; vertical-align: 0.12em; margin-left: 0.5rem; padding: 0.12rem 0.5rem; border-radius: 999px; background: var(--blanc); color: var(--noir); font-size: 0.6rem; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; }
+
+.vitrine { padding-top: 1.6rem; }
+.vitrine > h2 { font-size: 0.72rem; font-weight: 500; letter-spacing: 0.26em; text-transform: uppercase; color: var(--discret); padding-bottom: 0.8rem; }
+.vitrine-liste, .completer-liste {
+  display: flex; gap: 0.75rem; overflow-x: auto; -webkit-overflow-scrolling: touch; scroll-snap-type: x mandatory; scrollbar-width: none;
+  margin: 0 calc(-1 * var(--marge)); padding: 0 var(--marge) 0.2rem; scroll-padding-inline: var(--marge);
+}
+/* Dans une feuille : pas de débord (le contenu ne doit jamais glisser sur le côté). */
+.feuille .corps { overflow-x: hidden; }
+.feuille .completer-liste { margin: 0; padding: 0 0 0.2rem; scroll-padding-inline: 0; }
+.vitrine-liste::-webkit-scrollbar, .completer-liste::-webkit-scrollbar { display: none; }
+.tuile {
+  flex: none; width: 9.2rem; scroll-snap-align: start; border: 1px solid var(--trait); border-radius: 16px; background: var(--fond-2);
+  overflow: hidden; cursor: pointer; touch-action: manipulation; display: flex; flex-direction: column;
+}
+.tuile:active { transform: scale(0.98); }
+.tuile-photo { aspect-ratio: 1 / 1; height: 9.2rem; background: var(--fond-3); display: grid; place-items: center; overflow: hidden; }
+.tuile-photo img { width: 100%; height: 100%; object-fit: cover; }
+.tuile-photo span { font-size: 2.2rem; font-weight: 200; color: var(--discret); }
+.tuile-nom { padding: 0.6rem 0.75rem 0; font-size: 0.88rem; line-height: 1.25; min-height: 2.6rem; }
+.tuile-bas { display: flex; align-items: center; justify-content: space-between; padding: 0.35rem 0.5rem 0.55rem 0.75rem; margin-top: auto; font-size: 0.82rem; color: var(--texte); }
+.mini-plus { width: 2.2rem; height: 2.2rem; font-size: 1.15rem; }
+.tuile.petite { width: 7.4rem; }
+.tuile.petite .tuile-photo { height: 6.2rem; aspect-ratio: auto; }
+.tuile.petite .tuile-nom { font-size: 0.8rem; min-height: 2.3rem; }
+
+.suggestions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.9rem; padding-top: 1.2rem; }
+.suggestions > * { min-width: 0; }
+.suggestions:empty { display: none; }
+.offre {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.9rem; align-items: center; padding: 1rem 1rem 1rem 1.1rem;
+  border: 1px solid var(--trait-fort); border-radius: 16px; background: linear-gradient(135deg, rgb(242 241 238 / 0.07), rgb(242 241 238 / 0.01));
+  animation: entre 0.45s var(--ease) both;
+}
+.offre h3 { font-size: 1.02rem; font-weight: 500; margin-top: 0.15rem; }
+.offre p { font-size: 0.85rem; color: var(--texte); margin-top: 0.15rem; }
+.offre .offre-detail { color: var(--discret); font-size: 0.78rem; }
+.offre .btn { min-height: 2.75rem; padding: 0 1.1rem; font-size: 0.72rem; }
+.completer .surtitre { display: block; margin-bottom: 0.6rem; }

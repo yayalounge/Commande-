@@ -25,7 +25,7 @@
 }
 *, *::before, *::after { box-sizing: border-box; }
 html { background: var(--noir); color: var(--blanc); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
-body { margin: 0; min-height: 100svh; font: 340 1rem/1.55 var(--police); letter-spacing: 0.005em; -webkit-font-smoothing: antialiased; overflow-x: clip; }
+body { margin: 0; min-height: 100vh; min-height: 100svh; font: 340 1rem/1.55 var(--police); letter-spacing: 0.005em; -webkit-font-smoothing: antialiased; overflow-x: clip; }
 img, svg { display: block; max-width: 100%; }
 button, input, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; touch-action: manipulation; }
@@ -63,7 +63,7 @@ h1, h2, h3, p { margin: 0; font-weight: 400; }
 .toast.visible { opacity: 1; transform: translate(-50%, 0); }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; } }
-.accueil { min-height: 100svh; display: grid; place-content: center; justify-items: center; gap: 1.6rem; padding: 2rem; text-align: center; }
+.accueil { min-height: 100vh; min-height: 100svh; display: grid; place-content: center; justify-items: center; gap: 1.6rem; padding: 2rem; text-align: center; }
 .accueil img { width: 9rem; }
 .accueil p { color: var(--texte); max-width: 20rem; }
 .accueil a { color: var(--blanc); }

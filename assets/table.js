@@ -1,5 +1,7 @@
 // Page du client : sa carte (celle de l'appli YÄYA du gérant), panier, envoi à l'équipe, suivi.
 // Rien d'écrit en HTML depuis les données : textContent seulement.
+// v3 (27/11/2026) : ce fichier est la source ; la page charge assets/app.js, fabriqué par outils/construire-site.mjs
+// (syntaxe compatible avec les vieux iPhone / Android, plus compat.js). Ne pas modifier app.js à la main.
 const $ = (s) => document.querySelector(s);
 const h = (tag, attrs = {}, ...enfants) => {
   const e = document.createElement(tag);
@@ -44,7 +46,63 @@ let panier = (() => { const p = lire(CLE_PANIER, null); return p && Date.now() -
 let mesCommandes = lire('yaya-commandes', []).filter((c) => c && Date.now() - c.le < 12 * 3600_000);
 const sauverPanier = () => { envoiId = null; ecrire(CLE_ENVOI, null); ecrire(CLE_PANIER, { le: Date.now(), lignes: panier }); };
 const peutCommander = () => !!(donnees?.table && donnees.etat.ouvert);
+const sauverCommandes = () => ecrire('yaya-commandes', mesCommandes);
 const cleLigne = (l) => l.n + '|' + Object.keys(l.sel).sort().map((g) => g + '=' + l.sel[g]).join('|');
+
+// ── Feuilles du bas (article, panier) ───────────────────────────────
+// <dialog> n'existe pas avant iOS 15.4 : même rendu avec un voile maison. La page derrière ne défile plus
+// (sinon, sur iPhone, la carte glisse sous la feuille), et on peut fermer en tirant la feuille vers le bas.
+const natif = typeof HTMLDialogElement === 'function' && typeof HTMLDialogElement.prototype.showModal === 'function';
+const estOuverte = (d) => d.hasAttribute('open');
+let figeY = 0;
+function figerPage(oui) {
+  const b = document.body;
+  if (oui && !b.classList.contains('fige')) { figeY = scrollY; b.style.top = `-${figeY}px`; b.classList.add('fige'); }
+  if (!oui && b.classList.contains('fige') && !document.querySelector('dialog.feuille[open]')) { b.classList.remove('fige'); b.style.top = ''; scrollTo(0, figeY); }
+}
+function ouvrirFeuille(d) {
+  if (estOuverte(d)) return;
+  d.style.transform = '';
+  if (natif) d.showModal();
+  else {
+    d.setAttribute('open', '');
+    d.classList.add('repli');
+    d.style.zIndex = String(50 + (++ouvrirFeuille.z || (ouvrirFeuille.z = 1))); // la dernière ouverte passe devant
+    let v = document.getElementById('voile');
+    if (!v) { v = h('div', { id: 'voile', class: 'voile' }); v.addEventListener('click', () => { const o = document.querySelector('dialog.feuille[open]'); if (o) fermerFeuille(o); }); document.body.append(v); }
+    v.hidden = false;
+  }
+  figerPage(true);
+}
+function fermerFeuille(d) {
+  if (!estOuverte(d)) return;
+  if (natif && typeof d.close === 'function') d.close();
+  else { d.removeAttribute('open'); d.dispatchEvent(new Event('close')); }
+  const v = document.getElementById('voile');
+  if (v && !document.querySelector('dialog.feuille[open]')) v.hidden = true;
+  figerPage(false);
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !natif) { const o = document.querySelector('dialog.feuille[open]'); if (o) fermerFeuille(o); } });
+// Glisser vers le bas pour fermer (depuis la poignée, ou quand le contenu est en haut).
+function glisserPourFermer(d) {
+  let y0 = null, dy = 0;
+  d.addEventListener('touchstart', (e) => {
+    const corps = e.target.closest('.corps');
+    if (corps && corps.scrollTop > 0) return;
+    if (e.target.closest('button, input, label, a')) return;
+    y0 = e.touches[0].clientY; dy = 0; d.style.transition = 'none';
+  }, { passive: true });
+  d.addEventListener('touchmove', (e) => {
+    if (y0 == null) return;
+    dy = Math.max(0, e.touches[0].clientY - y0);
+    d.style.transform = dy ? `translateY(${dy}px)` : '';
+  }, { passive: true });
+  d.addEventListener('touchend', () => {
+    if (y0 == null) return;
+    y0 = null; d.style.transition = '';
+    if (dy > 90) fermerFeuille(d); else d.style.transform = '';
+  });
+}
 
 function toast(texte) {
   const t = $('#toast');
@@ -64,38 +122,65 @@ const adds = (g) => { const l = (donnees.options[g]?.choices ?? []).map((c) => +
 const prixMini = (a) => r2(a.o.reduce((s, g) => s + Math.min(...adds(g)), a.p));
 const prixMaxi = (a) => r2(a.o.reduce((s, g) => s + Math.max(...adds(g)), a.p));
 const prixAffiche = (a) => (prixMini(a) !== prixMaxi(a) ? `dès ${euros(prixMini(a))}` : euros(prixMini(a)));
+// Photos : vignettes JPEG légères (photos/mini/, ~4 Ko) dans la liste ; grande photo WebP dans la feuille, JPEG
+// si le téléphone ne lit pas le WebP (iPhone < iOS 14).
+const mini = (photo) => photo.replace(/^photos\/(.+)\.webp$/, 'photos/mini/$1.jpg');
+const grandeJpg = (photo) => photo.replace(/^photos\/(.+)\.webp$/, 'photos/jpg/$1.jpg');
 const ligneValide = (l) => {
   const a = articles.get(l.n);
   return a && l.q >= 1 && a.o.every((g) => donnees.options[g]?.choices.some((c) => c.n === l.sel?.[g])) && Object.keys(l.sel || {}).every((g) => a.o.includes(g));
 };
 
 // ── Carte ───────────────────────────────────────────────────────────
+// L'appli du gérant met 2 à 5 s à répondre (Google). La dernière carte reçue est gardée sur le téléphone : elle
+// s'affiche tout de suite, et la vraie réponse la remplace en silence. Rien ne part sans la réponse fraîche :
+// l'appli du gérant revérifie tout (service ouvert, prix, articles) à l'envoi.
+const CLE_CARTE = 'yaya-carte';
+let fraiche = false;
+function carteGardee() {
+  const c = lire(CLE_CARTE, null);
+  if (!c || Date.now() - c.le > 7 * 86400_000 || !c.donnees?.carte?.length) return null;
+  const d = c.donnees;
+  return c.t === table && c.k === k ? d : { ...d, table: null };
+}
 async function chargerCarte() {
   clearTimeout(chargerCarte.t);
+  const avantJson = donnees && JSON.stringify(donnees.carte) + JSON.stringify(donnees.options);
+  if (!donnees) { const g = carteGardee(); if (g) appliquerCarte(g, true); }
+  let d;
   try {
-    donnees = await api('carte', table, k);
+    d = await api('carte', table, k);
   } catch (e) {
     if (!donnees) $('#carte').replaceChildren(h('p', { class: 'chargement' }, e.message));
     chargerCarte.t = setTimeout(chargerCarte, 8000);
     return;
   }
+  fraiche = true;
+  ecrire(CLE_CARTE, { le: Date.now(), t: table, k, donnees: d });
+  appliquerCarte(d, avantJson !== JSON.stringify(d.carte) + JSON.stringify(d.options) || !document.querySelector('.produit'));
+}
+function appliquerCarte(d, redessiner) {
+  donnees = d;
   articles = new Map(donnees.carte.flatMap((c) => c.articles.map((a) => [a.n, { ...a, cat: c.nom }])));
+  preparerFormules();
   const avant = panier.length;
   panier = panier.filter(ligneValide);
-  if (panier.length < avant) toast('Un article de votre panier n’est plus à la carte');
-  sauverPanier();
+  if (panier.length < avant) { toast('Un article de votre panier n’est plus à la carte'); sauverPanier(); }
   if (donnees.table) { $('#table-n').textContent = donnees.table; $('#table-num').hidden = false; }
   afficherBandeau();
-  afficherCarte();
+  if (redessiner) afficherCarte(); else majBadges();
   afficherBarre();
+  afficherSuivi();
   $('#pied').hidden = false;
+  if (!fraiche) return;
   // Avant l'ouverture du service ou pendant une pause : on relit la carte de temps en temps pour se débloquer seul.
   if (donnees.table && !donnees.etat.ouvert) chargerCarte.t = setTimeout(chargerCarte, 30000);
 }
 
 function afficherBandeau() {
   const b = $('#bandeau'), e = donnees.etat;
-  const msg = !donnees.table
+  // Carte gardée sur le téléphone : pas de message tant que l'appli n'a pas répondu (il pourrait être faux).
+  const msg = !fraiche ? null : !donnees.table
     ? [h('b', {}, 'QR code non reconnu. '), 'Vous pouvez regarder la carte. Pour commander, scannez le QR de votre table ou demandez au comptoir.']
     : e.pause
       ? [h('b', {}, 'Commandes par téléphone en pause. '), 'Commandez au comptoir, on revient vite.']
@@ -111,7 +196,7 @@ function afficherCarte() {
   const nav = $('#rubriques');
   nav.replaceChildren(...donnees.carte.map((c, i) => h('a', { href: `#r${i}` }, c.nom)));
   nav.hidden = donnees.carte.length < 2;
-  $('#carte').replaceChildren(...donnees.carte.map((c, i) =>
+  $('#carte').replaceChildren(vitrine(), ...donnees.carte.map((c, i) =>
     h('section', { class: 'rubrique', id: `r${i}`, 'aria-labelledby': `t${i}` },
       h('h2', { id: `t${i}` }, c.nom),
       /chicha/i.test(c.nom) ? h('p', { class: 'note' }, 'Réservée aux personnes majeures.') : null,
@@ -123,35 +208,190 @@ function afficherCarte() {
 function produit(a) {
   const detail = a.sub || (a.o.length === 1 ? (donnees.options[a.o[0]]?.choices ?? []).slice(0, 5).map((c) => c.n).join(' · ') : '');
   const el = h('div', { class: `produit${a.photo ? '' : ' sans-photo'}`, onclick: () => ouvrirArticle(a.n) },
-    h('div', { class: 'vignette' }, a.photo ? h('img', { src: a.photo, alt: '', loading: 'lazy', width: 72, height: 72, onerror: (e) => e.target.closest('.produit').classList.add('sans-photo') }) : null),
-    h('div', {}, h('h3', {}, a.n), detail ? h('p', {}, detail) : null, h('div', { class: 'prix' }, prixAffiche(a))),
-    h('button', { class: 'ajouter', type: 'button', 'aria-label': `Ajouter ${a.n}`, onclick: (e) => { e.stopPropagation(); ajoutRapide(a.n); } }, '+'));
+    h('div', { class: 'vignette' }, a.photo ? h('img', { src: mini(a.photo), alt: '', loading: 'lazy', decoding: 'async', width: 84, height: 84, onerror: (e) => e.target.closest('.produit').classList.add('sans-photo') }) : null),
+    h('div', { class: 'infos' }, h('h3', {}, a.n, populaire(a.n) ? h('span', { class: 'populaire' }, 'Populaire') : null), detail ? h('p', {}, detail) : null, h('div', { class: 'prix' }, prixAffiche(a))),
+    // Sans option : − et + directement sur la carte. Avec options : la feuille s'ouvre pour choisir.
+    h('div', { class: 'pas' },
+      a.o.length ? null : h('button', { class: 'moins', type: 'button', 'aria-label': `Retirer un ${a.n}`, onclick: (e) => { e.stopPropagation(); retirerUn(a.n); } }, '−'),
+      h('button', { class: 'ajouter', type: 'button', 'aria-label': `Ajouter ${a.n}`, onclick: (e) => { e.stopPropagation(); ajoutRapide(a.n); } }, '+')));
   el.dataset.n = a.n;
   return el;
 }
 
 function majBadges() {
+  const par = new Map();
+  for (const l of panier) par.set(l.n, (par.get(l.n) || 0) + l.q);
   for (const b of document.querySelectorAll('.produit')) {
-    const n = panier.filter((l) => l.n === b.dataset.n).reduce((s, l) => s + l.q, 0);
-    const btn = b.querySelector('.ajouter');
-    btn.classList.toggle('dedans', n > 0);
-    btn.textContent = n > 0 ? String(n) : '+';
+    const n = par.get(b.dataset.n) || 0, btn = b.querySelector('.ajouter'), avecMoins = !!b.querySelector('.moins');
+    const etait = b.dataset.q || '0';
+    if (etait === String(n)) continue; // rien n'a changé : on ne touche pas au DOM
+    b.dataset.q = String(n);
+    b.classList.toggle('dedans', n > 0);
+    // Avec − : le nombre s'affiche entre − et + ; sinon (options) le bouton rond montre le nombre.
+    if (avecMoins) { btn.textContent = '+'; b.querySelector('.pas').dataset.n = n > 0 ? String(n) : ''; }
+    else { btn.classList.toggle('dedans', n > 0); btn.textContent = n > 0 ? String(n) : '+'; }
+  }
+}
+function retirerUn(n) {
+  for (let i = panier.length - 1; i >= 0; i--) if (panier[i].n === n) {
+    panier[i].q--;
+    if (panier[i].q <= 0) panier.splice(i, 1);
+    sauverPanier(); majBadges(); afficherBarre();
+    try { navigator.vibrate && navigator.vibrate(8); } catch {}
+    return;
   }
 }
 
 function observerRubriques() {
   const nav = $('#rubriques');
   const liens = [...nav.querySelectorAll('a')];
-  observerRubriques.obs?.disconnect();
+  let actifId = '';
+  const activer = (id) => {
+    if (id === actifId) return;
+    actifId = id;
+    let actif = null;
+    for (const l of liens) { const oui = l.getAttribute('href') === `#${id}`; l.classList.toggle('actif', oui); if (oui) actif = l; }
+    if (actif) nav.scrollLeft = actif.offsetLeft - (nav.clientWidth - actif.offsetWidth) / 2;
+  };
+  // Toucher une rubrique : défilement jusqu'au titre, sous l'en-tête et la barre des rubriques.
+  for (const l of liens) l.onclick = (e) => {
+    e.preventDefault();
+    const cible = document.getElementById(l.getAttribute('href').slice(1));
+    if (!cible) return;
+    activer(cible.id);
+    const y = cible.getBoundingClientRect().top + scrollY - $('#entete').offsetHeight - nav.offsetHeight + 4;
+    try { scrollTo({ top: y, behavior: 'smooth' }); } catch { scrollTo(0, y); }
+  };
+  if (observerRubriques.obs) observerRubriques.obs.disconnect();
+  document.documentElement.style.setProperty('--haut-entete', `${$('#entete').offsetHeight}px`);
+  if (typeof IntersectionObserver !== 'function') return; // iPhone < iOS 12.2 : pas de suivi de la rubrique
   observerRubriques.obs = new IntersectionObserver((entrees) => {
-    for (const e of entrees) if (e.isIntersecting) {
-      for (const l of liens) l.classList.toggle('actif', l.getAttribute('href') === `#${e.target.id}`);
-      const actif = liens.find((l) => l.classList.contains('actif'));
-      if (actif) nav.scrollTo({ left: actif.offsetLeft - (nav.clientWidth - actif.offsetWidth) / 2, behavior: 'smooth' });
-    }
+    for (const e of entrees) if (e.isIntersecting) activer(e.target.id);
   }, { rootMargin: '-35% 0px -60% 0px' });
   document.querySelectorAll('.rubrique').forEach((s) => observerRubriques.obs.observe(s));
-  document.documentElement.style.setProperty('--haut-entete', `${$('#entete').offsetHeight}px`);
+}
+
+// ── Suggestions (v3) : formules, « Souvent pris avec », « Les plus commandés » ──
+// Tout vient de la carte du Sheets et des ventes réelles (60 jours) : rien n'est écrit en dur ici. Une formule est
+// lue dans sa description (« Yäya Smash, frites, soft ») : chaque élément est soit un article de la carte, soit un
+// groupe de choix de la formule (Soft, Dessert, Mocktail, Pâtes). Les prix viennent de la carte ; l'appli du gérant
+// recalcule tout à l'envoi.
+const norm = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’'`]/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+const estFormule = (a) => /formule|menu/i.test(a.cat || '');
+const estBoisson = (a) => /boisson|soft|mocktail|smoothie|jus/i.test(a.cat || '');
+let formules = [];
+function preparerFormules() {
+  formules = [];
+  for (const F of articles.values()) {
+    if (!estFormule(F) || !F.sub) continue;
+    const morceaux = F.sub.split(/,|\+|\bet\b/).map((t) => t.trim()).filter(Boolean);
+    const comps = morceaux.map((t) => resoudre(t, F)).filter(Boolean);
+    if (comps.length === morceaux.length && comps.length >= 2) formules.push({ F, comps });
+  }
+}
+function resoudre(t, F) {
+  const nt = norm(t);
+  for (const g of F.o) {
+    const G = donnees.options[g]; if (!G) continue;
+    const ng = norm(g), nl = norm(G.label);
+    if (nl === nt || nl.startsWith(nt + ' ') || ng === nt || ng.startsWith(nt) || nt.startsWith(nl)) return { g, t };
+  }
+  const L = [...articles.values()].filter((a) => !estFormule(a));
+  const a = L.find((x) => norm(x.n) === nt) || L.find((x) => norm(x.sub).startsWith(nt) && nt.length >= 4);
+  return a ? { n: a.n, t } : null;
+}
+// Une unité du panier (article + choix) correspond-elle à un élément de formule ? Rend le choix à présélectionner.
+function correspond(comp, l) {
+  const a = articles.get(l.n);
+  if (!a || estFormule(a)) return null;
+  if (comp.n) return l.n === comp.n && !Object.keys(l.sel || {}).length ? { } : null;
+  const nl = norm(l.n), vals = Object.values(l.sel || {}).map(norm);
+  for (const c of donnees.options[comp.g].choices) {
+    const nc = norm(c.n);
+    if (nc === nl) return { [comp.g]: c.n };
+    if (vals.length && nc === norm(l.n + ' ' + Object.values(l.sel).join(' '))) return { [comp.g]: c.n };
+    if (vals.length === 1 && estBoisson(a) && vals[0] === nc) return { [comp.g]: c.n };
+    if (!vals.length && a.sub && norm(a.sub).split(' ').includes(nc) && !estBoisson(a)) return { [comp.g]: c.n };
+  }
+  return null;
+}
+function suggestionsFormules() {
+  const unites = [];
+  panier.forEach((l) => { for (let i = 0; i < l.q; i++) unites.push({ l, cle: cleLigne(l), prix: prixLigne(l) }); });
+  const prises = new Set(), out = [];
+  const essais = formules.map(({ F, comps }) => {
+    const pris = new Set(), lien = comps.map((c) => {
+      for (let i = 0; i < unites.length; i++) {
+        if (pris.has(i)) continue;
+        const sel = correspond(c, unites[i].l);
+        if (sel) { pris.add(i); return { i, sel }; }
+      }
+      return null;
+    });
+    const n = lien.filter(Boolean).length;
+    // Il faut un élément « fort » (plat, dessert, mocktail…) : un soft seul ne propose pas une formule.
+    const fort = lien.some((x, k) => x && !(comps[k].g && /soft|boisson/i.test(comps[k].g + ' ' + donnees.options[comps[k].g].label)));
+    if (!n || !fort || !(lien[0] || n >= comps.length - 1)) return null;
+    const delta = r2(prixMini(F) - lien.reduce((s, x) => s + (x ? unites[x.i].prix : 0), 0));
+    if (n === comps.length && delta >= 0) return null; // déjà tout, et la formule ne coûte pas moins : rien à gagner
+    return { F, comps, lien, n, complet: n === comps.length, delta };
+  }).filter(Boolean).sort((x, y) => (y.complet - x.complet) || (y.n - x.n) || (x.delta - y.delta));
+  for (const e of essais) {
+    const idx = e.lien.filter(Boolean).map((x) => x.i);
+    if (idx.some((i) => prises.has(i))) continue;
+    idx.forEach((i) => prises.add(i));
+    e.retirer = idx.map((i) => unites[i].cle);
+    e.sel = Object.assign({}, ...e.lien.filter(Boolean).map((x) => x.sel));
+    e.manque = e.comps.filter((_, k) => !e.lien[k]).map((c) => c.t.toLowerCase());
+    out.push(e);
+    if (out.length >= 2) break;
+  }
+  return out;
+}
+function retirerLignes(cles) {
+  for (const k of cles) {
+    const l = panier.find((x) => cleLigne(x) === k);
+    if (!l) continue;
+    l.q--;
+    if (l.q <= 0) panier.splice(panier.indexOf(l), 1);
+  }
+  sauverPanier(); majBadges(); afficherBarre();
+}
+// « Souvent pris avec » : d'après les vraies additions ; sinon les plus commandés.
+function suggestionsCompleter() {
+  const dans = new Set(panier.map((l) => l.n)), score = new Map();
+  panier.forEach((l) => (donnees.assoc?.[l.n] ?? []).forEach((b, i) => score.set(b, (score.get(b) || 0) + 10 - i)));
+  let L = [...score.keys()].sort((a, b) => score.get(b) - score.get(a));
+  if (!L.length) L = donnees.top ?? [];
+  return L.filter((n) => !dans.has(n) && articles.has(n) && !estFormule(articles.get(n))).slice(0, 4).map((n) => articles.get(n));
+}
+const populaire = (n) => (donnees.top ?? []).slice(0, 3).includes(n);
+function tuile(a, petite) {
+  return h('div', { class: `tuile${petite ? ' petite' : ''}`, onclick: () => ouvrirArticle(a.n) },
+    h('div', { class: 'tuile-photo' }, a.photo ? h('img', { src: mini(a.photo), alt: '', loading: 'lazy', decoding: 'async', width: 84, height: 84, onerror: (e) => e.target.remove() }) : h('span', {}, a.n.slice(0, 1))),
+    h('div', { class: 'tuile-nom' }, a.n),
+    h('div', { class: 'tuile-bas' }, h('span', {}, prixAffiche(a)),
+      peutCommander() ? h('button', { class: 'ajouter mini-plus', type: 'button', 'aria-label': `Ajouter ${a.n}`, onclick: (e) => { e.stopPropagation(); ajoutRapide(a.n); if (estOuverte($('#feuille-panier'))) afficherPanier(); } }, '+') : null));
+}
+function vitrine() {
+  const L = (donnees.top ?? []).map((n) => articles.get(n)).filter((a) => a && a.photo && !/chicha|t[eê]te/i.test(a.cat + ' ' + a.n)).slice(0, 6);
+  if (L.length < 3) return h('div', { hidden: true });
+  return h('section', { class: 'vitrine', 'aria-label': 'Les plus commandés' }, h('h2', {}, 'Les plus commandés'), h('div', { class: 'vitrine-liste' }, L.map((a) => tuile(a))));
+}
+function afficherSuggestions() {
+  const z = $('#panier-suggestions');
+  if (!z) return;
+  if (!panier.length || !peutCommander()) { z.replaceChildren(); return; }
+  const F = suggestionsFormules(), C = suggestionsCompleter();
+  z.replaceChildren(
+    ...F.map((e) => {
+      const gain = e.delta < 0 ? `et économisez ${euros(-e.delta)}` : e.delta === 0 ? 'au même prix' : `pour ${euros(e.delta)} de plus`;
+      const texte = e.manque.length ? `${e.manque.join(' et ').replace(/^./, (c) => c.toUpperCase())} ${gain}` : `Vous avez déjà tout : économisez ${euros(-e.delta)}`;
+      return h('div', { class: 'offre' },
+        h('div', {}, h('span', { class: 'surtitre' }, 'Formule'), h('h3', {}, `Passez en ${e.F.n}`), h('p', {}, texte), e.F.sub ? h('p', { class: 'offre-detail' }, e.F.sub) : null),
+        h('button', { class: 'btn btn--plein', type: 'button', onclick: () => ouvrirArticle(e.F.n, { sel: e.sel, retirer: e.retirer }) }, 'Choisir'));
+    }),
+    C.length ? h('div', { class: 'completer' }, h('span', { class: 'surtitre' }, panier.some((l) => donnees.assoc?.[l.n]) ? 'Souvent pris avec' : 'Les plus commandés'), h('div', { class: 'completer-liste' }, C.map((a) => tuile(a, true)))) : null);
 }
 
 // ── Panier ──────────────────────────────────────────────────────────
@@ -184,6 +424,7 @@ function afficherBarre(secoue = false) {
   const n = nbArticles();
   const barre = $('#barre');
   barre.classList.toggle('visible', n > 0 && peutCommander());
+  document.body.classList.toggle('avec-barre', n > 0 && peutCommander());
   $('#compte').textContent = n;
   $('#total-barre').textContent = euros(totalPanier());
   if (secoue) { barre.classList.remove('secoue'); void barre.offsetWidth; barre.classList.add('secoue'); }
@@ -191,12 +432,14 @@ function afficherBarre(secoue = false) {
 
 // Feuille d'un article : un choix par groupe d'options (tous obligatoires, comme dans l'appli), quantité.
 let articleOuvert = null;
-function ouvrirArticle(n) {
+// opts.sel : choix déjà faits (passage en formule) ; opts.retirer : lignes du panier (clés) remplacées par la formule,
+// retirées seulement quand la formule est vraiment ajoutée (fermer la feuille ne fait rien perdre).
+function ouvrirArticle(n, opts = {}) {
   const a = articles.get(n);
-  articleOuvert = { a, q: 1 };
+  articleOuvert = { a, q: 1, retirer: opts.retirer || null };
   const img = $('#art-photo');
   img.hidden = !a.photo;
-  if (a.photo) img.src = a.photo;
+  if (a.photo) { img.onerror = () => { if (!img.src.endsWith('.jpg')) img.src = grandeJpg(a.photo); else img.hidden = true; }; img.src = a.photo; }
   $('#art-nom').textContent = `${a.n} · ${prixAffiche(a)}`;
   $('#art-desc').textContent = a.sub ?? '';
   const peut = peutCommander();
@@ -206,7 +449,7 @@ function ouvrirArticle(n) {
     return h('fieldset', {},
       h('legend', { class: 'surtitre' }, grp.label),
       h('div', { class: 'puces' }, grp.choices.map((c) => h('label', {},
-        h('input', { type: 'radio', name: `g${i}`, value: c.n, 'data-g': g, checked: seul, disabled: !peut }),
+        h('input', { type: 'radio', name: `g${i}`, value: c.n, 'data-g': g, checked: seul || (opts.sel && opts.sel[g] === c.n), disabled: !peut }),
         h('span', {}, c.add ? `${c.n} +${euros(c.add)}` : c.n)))));
   }));
   $('#art-qte').textContent = '1';
@@ -214,7 +457,8 @@ function ouvrirArticle(n) {
   $('#art-ajouter').hidden = !peut;
   $('#form-article').querySelector('.ligne-quantite').hidden = !peut;
   majPrixFeuille();
-  $('#feuille-article').showModal();
+  const corps = $('#form-article'); corps.scrollTop = 0;
+  ouvrirFeuille($('#feuille-article'));
 }
 function choixFeuille() {
   const sel = {};
@@ -229,13 +473,19 @@ function majPrixFeuille() {
 $('#art-groupes').addEventListener('change', () => { $('#art-erreur').textContent = ''; majPrixFeuille(); });
 $('#art-moins').onclick = () => { articleOuvert.q = Math.max(1, articleOuvert.q - 1); $('#art-qte').textContent = articleOuvert.q; majPrixFeuille(); };
 $('#art-plus').onclick = () => { articleOuvert.q = Math.min(donnees.limites.quantite, articleOuvert.q + 1); $('#art-qte').textContent = articleOuvert.q; majPrixFeuille(); };
-$('#art-fermer').onclick = () => $('#feuille-article').close();
+$('#art-fermer').onclick = () => fermerFeuille($('#feuille-article'));
 $('#art-ajouter').onclick = () => {
   const { a, q } = articleOuvert;
   const sel = choixFeuille();
   const manque = a.o.find((g) => !sel[g]);
   if (manque) { $('#art-erreur').textContent = `Choisissez : ${donnees.options[manque].label.toLowerCase()}.`; return; }
-  if (ajouter(a.n, q, sel)) { $('#feuille-article').close(); toast(`${q} × ${a.n} ajouté${q > 1 ? 's' : ''}`); }
+  const retirer = articleOuvert.retirer;
+  if (ajouter(a.n, q, sel)) {
+    if (retirer) { retirerLignes(retirer); }
+    fermerFeuille($('#feuille-article'));
+    toast(retirer ? `Passé en ${a.n}` : `${q} × ${a.n} ajouté${q > 1 ? 's' : ''}`);
+    if (retirer && estOuverte($('#feuille-panier'))) afficherPanier();
+  }
 };
 
 function afficherPanier() {
@@ -251,6 +501,7 @@ function afficherPanier() {
   }));
   $('#panier-total').textContent = euros(totalPanier());
   $('#envoyer').disabled = !panier.length || !peutCommander();
+  afficherSuggestions();
 }
 function changerQte(i, d) {
   const l = panier[i];
@@ -258,32 +509,47 @@ function changerQte(i, d) {
   l.q += d;
   if (l.q <= 0) panier.splice(i, 1);
   sauverPanier(); majBadges(); afficherBarre();
-  if (!panier.length) return $('#feuille-panier').close();
+  if (!panier.length) return fermerFeuille($('#feuille-panier'));
   afficherPanier();
 }
-$('#ouvrir-panier').onclick = () => { afficherPanier(); $('#feuille-panier').showModal(); };
-$('#panier-fermer').onclick = () => $('#feuille-panier').close();
-for (const d of document.querySelectorAll('dialog.feuille')) d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
+$('#ouvrir-panier').onclick = () => { afficherPanier(); ouvrirFeuille($('#feuille-panier')); prechauffer(); };
+// En intérieur, le GPS met jusqu'à 10 s. Déjà autorisé : on le lance dès l'ouverture du panier, l'envoi reprend la
+// position obtenue (gardée 2 min par le téléphone) au lieu d'attendre. Jamais de demande d'autorisation ici.
+async function prechauffer() { if (peutCommander() && (await dejaAutorise())) position(); }
+$('#panier-fermer').onclick = () => fermerFeuille($('#feuille-panier'));
+for (const d of document.querySelectorAll('dialog.feuille')) {
+  d.addEventListener('click', (e) => { if (e.target === d) fermerFeuille(d); });
+  d.addEventListener('close', () => figerPage(false)); // Échap ou retour Android sur un <dialog> natif
+  glisserPourFermer(d);
+}
 
 // ── Présence au salon ───────────────────────────────────────────────
 // Obligatoire pour envoyer : un QR photographié ne sert à rien loin du Yäya. La position part avec la commande,
 // l'appli du gérant ne garde que « sur place ». Le VPN ne change rien (c'est le GPS du téléphone, pas l'adresse IP).
-const position = () => new Promise((ok) => {
-  if (!navigator.geolocation) return ok({ erreur: 'absent' });
-  navigator.geolocation.getCurrentPosition(
-    (p) => ok({ pos: { lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy) } }),
-    (e) => ok({ erreur: e.code === 1 ? 'refus' : 'introuvable' }),
-    { enableHighAccuracy: true, maximumAge: 120000, timeout: 12000 });
-});
+// v3 : une seule demande à la fois. La position préparée à l'ouverture du panier est reprise à l'envoi (deux
+// demandes en même temps se gênent et l'envoi attendait plusieurs secondes de plus).
+let posEnCours = null, posDerniere = null;
+const position = () => {
+  if (posDerniere && Date.now() - posDerniere.le < 90_000) return Promise.resolve({ pos: posDerniere.pos });
+  if (posEnCours) return posEnCours;
+  posEnCours = new Promise((ok) => {
+    if (!navigator.geolocation) return ok({ erreur: 'absent' });
+    navigator.geolocation.getCurrentPosition(
+      (p) => { const pos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy) }; posDerniere = { pos, le: Date.now() }; ok({ pos }); },
+      (e) => ok({ erreur: e.code === 1 ? 'refus' : 'introuvable' }),
+      { enableHighAccuracy: true, maximumAge: 120000, timeout: 12000 });
+  }).then((r) => { posEnCours = null; return r; });
+  return posEnCours;
+};
 const dejaAutorise = async () => { try { return (await navigator.permissions.query({ name: 'geolocation' })).state === 'granted'; } catch { return false; } };
 const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 const VERIF = {
-  intro: ['Confirmez que vous êtes au Yäya', 'Pour éviter les fausses commandes, seules les personnes présentes au salon peuvent commander depuis leur table. Votre téléphone va vous demander l’accès à votre position.', 'Autoriser et envoyer'],
-  refus: ['Position refusée', 'Sans elle, la commande ne peut pas partir de votre téléphone. Autorisez-la en quelques secondes :', 'Réessayer'],
-  introuvable: ['Position introuvable', 'Votre téléphone n’a pas donné de position. Vérifiez que la localisation est activée, puis réessayez.', 'Réessayer'],
-  imprecis: ['Activez la position exacte', 'Votre téléphone ne donne qu’une position approximative (à quelques kilomètres près) : impossible de savoir si vous êtes au salon. Activez la position exacte :', 'Réessayer'],
-  loin: ['Vous semblez loin du Yäya', 'Les commandes à table se font sur place. Si vous êtes bien au salon, réessayez près d’une fenêtre, ou commandez au comptoir.', 'Réessayer'],
+  intro: ['Une dernière étape', 'Pour que seules les tables du Yäya puissent commander, votre téléphone va vous demander votre position, une seule fois. Elle sert juste à vérifier que vous êtes sur place.', 'Continuer et envoyer'],
+  refus: ['La position est bloquée', 'Votre commande est bien gardée. Autorisez la position en quelques secondes, puis réessayez :', 'Réessayer'],
+  introuvable: ['Position introuvable', 'Votre téléphone n’a pas trouvé sa position. Vérifiez que la localisation est activée, puis réessayez. Votre commande est bien gardée.', 'Réessayer'],
+  imprecis: ['Activez la position exacte', 'Votre téléphone ne donne qu’une position approximative : impossible de savoir si vous êtes au salon. Activez la position exacte :', 'Réessayer'],
+  loin: ['Vous semblez loin du Yäya', 'Les commandes à table se font sur place. Si vous êtes bien au salon, réessayez près d’une fenêtre, ou demandez à un serveur.', 'Réessayer'],
 };
 function aideReglages() {
   return iphone
@@ -320,26 +586,28 @@ async function envoyer() {
   const bouton = $('#envoyer'), ok = $('#verif-ok');
   bouton.disabled = ok.disabled = true;
   $('#verif').classList.add('attente');
-  ok.textContent = 'Vérification…';
-  bouton.textContent = 'Vérification…';
+  ok.textContent = 'Vérification de la position…';
+  bouton.textContent = 'Vérification de la position…';
+  bouton.classList.add('en-cours'); ok.classList.add('en-cours');
   $('#panier-erreur').textContent = $('#verif-erreur').textContent = '';
   let envoye = false;
   try {
     const { pos, erreur } = await position();
     if (!pos) return afficherVerif(erreur === 'refus' ? 'refus' : 'introuvable');
-    ok.textContent = bouton.textContent = 'Envoi…';
+    ok.textContent = bouton.textContent = 'Envoi à l’équipe…';
     if (!envoiId) { envoiId = jeton(); ecrire(CLE_ENVOI, { id: envoiId, le: Date.now() }); }
-    const { commande } = await api('commander', { t: donnees.table, k, pos, envoi: envoiId, lines: panier.map((l) => ({ n: l.n, sel: l.sel, q: l.q })) }, appareil);
+    const envoyees = panier.map((l) => ({ n: l.n, sel: { ...l.sel }, q: l.q }));
+    const { commande } = await api('commander', { t: donnees.table, k, pos, envoi: envoiId, lines: envoyees }, appareil);
     envoye = true;
     vue(false);
     panier = [];
     sauverPanier(); majBadges(); afficherBarre();
-    mesCommandes = [{ id: commande.id, le: Date.now() }, ...mesCommandes.filter((c) => c.id !== commande.id)].slice(0, 12);
-    ecrire('yaya-commandes', mesCommandes);
+    mesCommandes = [{ id: commande.id, le: Date.now(), t: table, lignes: envoyees }, ...mesCommandes.filter((c) => c.id !== commande.id)].slice(0, 12);
+    sauverCommandes();
     $('#panier-lignes').replaceChildren(h('div', { class: 'envoyee' },
       h('div', { class: 'coche', 'aria-hidden': 'true' }, '✓'),
       h('h2', {}, `Commande n° ${commande.numero} envoyée`),
-      h('p', {}, 'L’équipe la valide dans un instant. Vous suivez tout en haut de la page.')));
+      h('p', {}, 'L’équipe la valide dans un instant. Vous la suivez en bas de l’écran.')));
     $('#panier-total').parentElement.hidden = true;
     bouton.hidden = true;
     navigator.vibrate?.([20, 40, 20]);
@@ -352,20 +620,21 @@ async function envoyer() {
     vue(false);
     $('#panier-erreur').textContent = e.message;
     if (['bloque', 'table_bloquee'].includes(e.code)) { panier = []; sauverPanier(); majBadges(); afficherBarre(); afficherPanier(); $('#panier-erreur').textContent = e.message; }
-    if (['panier', 'ferme', 'pause', 'table'].includes(e.code)) chargerCarte().then(() => { if ($('#feuille-panier').open && panier.length) { afficherPanier(); $('#panier-erreur').textContent = e.message; } });
+    if (['panier', 'ferme', 'pause', 'table'].includes(e.code)) chargerCarte().then(() => { if (estOuverte($('#feuille-panier')) && panier.length) { afficherPanier(); $('#panier-erreur').textContent = e.message; } });
   } finally {
     envoiEnCours = false;
     $('#verif').classList.remove('attente');
+    bouton.classList.remove('en-cours'); ok.classList.remove('en-cours');
     bouton.textContent = 'Envoyer la commande';
     if (!envoye) bouton.disabled = !panier.length || !peutCommander();
     ok.disabled = false;
-    if (ok.textContent === 'Vérification…' || ok.textContent === 'Envoi…') ok.textContent = VERIF.intro[2];
+    if (ok.classList.contains('en-cours') || /…$/.test(ok.textContent)) ok.textContent = VERIF.intro[2];
   }
 }
 // Premier envoi : on explique pourquoi avant que le téléphone ne demande. Déjà autorisé : on envoie directement.
 $('#envoyer').onclick = async () => { if (await dejaAutorise()) envoyer(); else afficherVerif('intro'); };
 $('#verif-ok').onclick = envoyer;
-$('#feuille-panier').addEventListener('close', () => { vue(false); $('#envoyer').hidden = false; $('#panier-total').parentElement.hidden = false; });
+$('#feuille-panier').addEventListener('close', () => { vue(false); $('#envoyer').hidden = false; $('#panier-total').parentElement.hidden = false; $('#panier-erreur').textContent = ''; });
 
 // ── Suivi des commandes de ce téléphone ─────────────────────────────
 const TEXTES = {
@@ -376,15 +645,50 @@ const TEXTES = {
   refusee: ['Refusée', 'L’équipe n’a pas pu la prendre : voyez le comptoir.'],
 };
 let suivies = [];
+const dejaVues = new Set(); // l'animation d'entrée seulement la première fois (le suivi se redessine toutes les 10 s)
+const ATTENTE_LONGUE = 5 * 60_000;
+// Mesurée avec l'heure du téléphone (envoi enregistré ici), pas celle de Google : un téléphone mal réglé ne doit
+// pas afficher « faites signe à un serveur » dès l'envoi.
+const attendDepuis = (c) => { const m = mesCommandes.find((x) => x.id === c.id); return m ? Date.now() - m.le : 0; };
+// « Recommander » : les lignes envoyées depuis ce téléphone, encore à la carte (sinon le bouton n'apparaît pas).
+const aRecommander = (c) => (mesCommandes.find((m) => m.id === c.id)?.lignes ?? []).filter((l) => articles.size && ligneValide(l));
+function recommander(c) {
+  const lignes = aRecommander(c);
+  let n = 0;
+  for (const l of lignes) if (ajouter(l.n, l.q, { ...l.sel })) n++;
+  if (!n) return;
+  afficherPanier();
+  ouvrirFeuille($('#feuille-panier'));
+  prechauffer();
+}
 function afficherSuivi(commandes, neuve) {
   if (commandes) suivies = [...commandes, ...suivies.filter((s) => !commandes.some((c) => c.id === s.id))].sort((a, b) => b.creeLe.localeCompare(a.creeLe));
   const visibles = suivies.filter((c) => TEXTES[c.statut] && c.statut !== 'reglee').slice(0, 4);
   const s = $('#suivi');
   s.hidden = !visibles.length;
-  s.replaceChildren(...visibles.map((c) => h('article', { class: `suivi-carte${c.id === neuve ? ' neuve' : ''}` },
-    h('header', {}, h('h3', {}, `Commande n° ${c.numero} · ${heure(c.creeLe)}`), h('span', { class: `pastille pastille--${c.statut}` }, TEXTES[c.statut][0])),
-    h('p', {}, TEXTES[c.statut][1]),
-    h('p', {}, c.lignes.map((l) => `${l.q} × ${l.n}${l.d?.length ? ` (${l.d.join(', ')})` : ''}`).join(', ') + ` · ${euros(c.total)}`))));
+  s.replaceChildren(...visibles.map((c) => {
+    const longue = c.statut === 'nouvelle' && attendDepuis(c) > ATTENTE_LONGUE;
+    const encore = ['validee', 'servie'].includes(c.statut) && peutCommander() && aRecommander(c).length;
+    const entre = !dejaVues.has(c.id); dejaVues.add(c.id);
+    return h('article', { class: `suivi-carte${c.id === neuve ? ' neuve' : ''}${entre ? ' entre' : ''}`, id: `suivi-${c.id}` },
+      h('header', {}, h('h3', {}, `Commande n° ${c.numero} · ${heure(c.creeLe)}`), h('span', { class: `pastille pastille--${c.statut}` }, TEXTES[c.statut][0])),
+      h('p', {}, longue ? 'Toujours en attente ? Faites signe à un serveur.' : TEXTES[c.statut][1]),
+      h('p', {}, c.lignes.map((l) => `${l.q} × ${l.n}${l.d?.length ? ` (${l.d.join(', ')})` : ''}`).join(', ') + ` · ${euros(c.total)}`),
+      encore ? h('button', { class: 'btn recommander', type: 'button', onclick: () => recommander(c) }, 'Recommander la même chose') : null);
+  }));
+  afficherPastille();
+}
+// Pastille fixe en bas de l'écran : la dernière commande en cours, toujours visible, même en bas de la carte.
+function afficherPastille() {
+  const c = suivies.find((x) => x.statut === 'nouvelle' || x.statut === 'validee');
+  const p = $('#pastille');
+  p.hidden = !c;
+  if (!c) return;
+  const longue = c.statut === 'nouvelle' && attendDepuis(c) > ATTENTE_LONGUE;
+  p.className = `pastille-suivi pastille-suivi--${c.statut}${longue ? ' longue' : ''}`;
+  p.replaceChildren(h('span', { class: 'point', 'aria-hidden': 'true' }),
+    h('span', {}, `Commande n° ${c.numero} · `, h('b', {}, longue ? 'faites signe à un serveur' : c.statut === 'nouvelle' ? 'en attente' : 'acceptée')));
+  p.onclick = () => document.getElementById(`suivi-${c.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 async function suivre() {
   clearTimeout(suivre.t);
@@ -393,7 +697,11 @@ async function suivre() {
     const { commandes, etat } = await api('suivi', mesCommandes.map((c) => c.id), table, k);
     const avant = new Map(suivies.map((c) => [c.id, c.statut]));
     afficherSuivi(commandes);
-    for (const c of commandes) if (avant.has(c.id) && avant.get(c.id) !== c.statut && c.statut !== 'reglee') { toast(`Commande n° ${c.numero} : ${TEXTES[c.statut][0].toLowerCase()}`); navigator.vibrate?.(30); }
+    for (const c of commandes) if (avant.has(c.id) && avant.get(c.id) !== c.statut && c.statut !== 'reglee') {
+      toast(`Commande n° ${c.numero} : ${TEXTES[c.statut][0].toLowerCase()}`);
+      navigator.vibrate?.(c.statut === 'validee' ? [30, 60, 30] : 30);
+      const p = $('#pastille'); p.classList.remove('change'); void p.offsetWidth; p.classList.add('change');
+    }
     // L'équipe a mis les QR en pause, ou le service a fini : la page se remet en lecture seule.
     if (etat && donnees && (etat.ouvert !== donnees.etat.ouvert)) { donnees.etat = etat; afficherBandeau(); afficherBarre(); if (!etat.ouvert) chargerCarte.t = setTimeout(chargerCarte, 30000); }
     if (!commandes.some((c) => c.statut === 'nouvelle' || c.statut === 'validee')) return;
