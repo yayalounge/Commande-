@@ -47,7 +47,7 @@ let mesCommandes = lire('yaya-commandes', []).filter((c) => c && Date.now() - c.
 const sauverPanier = () => { envoiId = null; ecrire(CLE_ENVOI, null); ecrire(CLE_PANIER, { le: Date.now(), lignes: panier }); };
 const peutCommander = () => !!(donnees?.table && donnees.etat.ouvert);
 const sauverCommandes = () => ecrire('yaya-commandes', mesCommandes);
-const cleLigne = (l) => l.n + '|' + Object.keys(l.sel).sort().map((g) => g + '=' + l.sel[g]).join('|');
+const cleLigne = (l) => l.n + '|' + Object.keys(l.sel).filter((g) => !(estMixte(g) && l.sel[g] === NON)).sort().map((g) => g + '=' + l.sel[g]).join('|');
 
 // ── Feuilles du bas (article, panier) ───────────────────────────────
 // <dialog> n'existe pas avant iOS 15.4 : même rendu avec un voile maison. La page derrière ne défile plus
@@ -104,14 +104,28 @@ function glisserPourFermer(d) {
   });
 }
 
-function toast(texte) {
+function toast(texte, duree = 2000) {
   const t = $('#toast');
   t.textContent = texte;
   t.classList.add('visible');
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => t.classList.remove('visible'), 2000);
+  toast.t = setTimeout(() => t.classList.remove('visible'), duree);
 }
 
+// Goût mixte (v41) : un groupe « gout2… » est le 2e goût (facultatif, « Non » par défaut) du groupe « gout ».
+const NON = 'Non';
+const estMixte = (g) => /^gout2/.test(g);
+// Détail lisible d'une ligne, comme le ticket de l'appli : « Love 66 + Pomme · Coca » (« Non » n'est pas écrit).
+function detailLigne(l) {
+  const a = articles.get(l.n), d = [], at = {};
+  for (const g of (a ? a.o : Object.keys(l.sel || {}))) {
+    const v = l.sel?.[g];
+    if (v == null || v === '') continue;
+    if (estMixte(g)) { if (v === NON) continue; if (at.gout != null) { d[at.gout] += ' + ' + v; continue; } }
+    at[g] = d.length; d.push(v);
+  }
+  return d.join(' · ');
+}
 // Prix d'un article avec ses choix (même calcul que priceLine de l'appli : prix + suppléments).
 function prixLigne(l) {
   const a = articles.get(l.n);
@@ -126,9 +140,18 @@ const prixAffiche = (a) => (prixMini(a) !== prixMaxi(a) ? `dès ${euros(prixMini
 // si le téléphone ne lit pas le WebP (iPhone < iOS 14).
 const mini = (photo) => photo.replace(/^photos\/(.+)\.webp$/, 'photos/mini/$1.jpg');
 const grandeJpg = (photo) => photo.replace(/^photos\/(.+)\.webp$/, 'photos/jpg/$1.jpg');
+let avisRetrait = '';
+// Ce qui a disparu de la carte : le choix retiré (ex. un goût) si l'article existe encore, sinon l'article.
+const nomIndisponible = (l) => {
+  const a = articles.get(l.n);
+  if (!a) return l.n;
+  const g = a.o.find((x) => l.sel?.[x] && !donnees.options[x]?.choices.some((c) => c.n === l.sel[x]));
+  return g ? l.sel[g] : l.n;
+};
 const ligneValide = (l) => {
   const a = articles.get(l.n);
-  return a && l.q >= 1 && a.o.every((g) => donnees.options[g]?.choices.some((c) => c.n === l.sel?.[g])) && Object.keys(l.sel || {}).every((g) => a.o.includes(g));
+  // Goût mixte : une ligne gardée d'avant (sans 2e goût) reste valable, « Non » par défaut comme côté serveur.
+  return a && l.q >= 1 && a.o.every((g) => (estMixte(g) && l.sel?.[g] == null) || donnees.options[g]?.choices.some((c) => c.n === l.sel?.[g])) && Object.keys(l.sel || {}).every((g) => a.o.includes(g));
 };
 
 // ── Carte ───────────────────────────────────────────────────────────
@@ -143,13 +166,26 @@ function carteGardee() {
   const d = c.donnees;
   return c.t === table && c.k === k ? d : { ...d, table: null };
 }
+// v41 : assets/depart.js lance l'appel « carte » dès le <head> (avant même app.js). Sa réponse n'est reprise qu'une
+// fois ; au moindre souci (réseau, réponse refusée), on refait l'appel normal, avec son message d'erreur.
+async function carteDepart() {
+  const pre = window.yayaCarte;
+  window.yayaCarte = null;
+  if (!pre) return api('carte', table, k);
+  const r = await pre;
+  if (r && r.statut >= 200 && r.statut <= 299 && r.corps && Array.isArray(r.corps.carte)) return r.corps;
+  return api('carte', table, k);
+}
+// Durée « carte visible » (ms depuis l'ouverture de la page), envoyée une fois avec la commande suivante.
+let vuMs = 0, vuEnvoye = false;
+const noterVu = () => { if (!vuMs && typeof performance === 'object' && performance.now) vuMs = Math.round(performance.now()); };
 async function chargerCarte() {
   clearTimeout(chargerCarte.t);
   const avantJson = donnees && JSON.stringify(donnees.carte) + JSON.stringify(donnees.options);
   if (!donnees) { const g = carteGardee(); if (g) appliquerCarte(g, true); }
   let d;
   try {
-    d = await api('carte', table, k);
+    d = await carteDepart();
   } catch (e) {
     if (!donnees) $('#carte').replaceChildren(h('p', { class: 'chargement' }, e.message));
     chargerCarte.t = setTimeout(chargerCarte, 8000);
@@ -163,12 +199,21 @@ function appliquerCarte(d, redessiner) {
   donnees = d;
   articles = new Map(donnees.carte.flatMap((c) => c.articles.map((a) => [a.n, { ...a, cat: c.nom }])));
   preparerFormules();
-  const avant = panier.length;
-  panier = panier.filter(ligneValide);
-  if (panier.length < avant) { toast('Un article de votre panier n’est plus à la carte'); sauverPanier(); }
+  // v41 : seulement avec la carte fraîche (une carte gardée sur le téléphone peut être périmée dans les deux sens).
+  avisRetrait = '';
+  if (fraiche) {
+    const perdues = panier.filter((l) => !ligneValide(l));
+    if (perdues.length) {
+      panier = panier.filter(ligneValide);
+      const noms = [...new Set(perdues.map(nomIndisponible))];
+      avisRetrait = (noms.length === 1 ? `${noms[0]} n’est plus disponible` : `${noms.join(', ')} ne sont plus disponibles`) + ' : retiré de votre panier.' + (perdues.some((l) => articles.has(l.n)) ? ' Refaites votre choix.' : '');
+      toast(avisRetrait, 5000); sauverPanier();
+    }
+  }
   if (donnees.table) { $('#table-n').textContent = donnees.table; $('#table-num').hidden = false; }
   afficherBandeau();
   if (redessiner) afficherCarte(); else majBadges();
+  if (document.querySelector('.produit')) noterVu();
   afficherBarre();
   afficherSuivi();
   $('#pied').hidden = false;
@@ -399,6 +444,7 @@ const nbArticles = () => panier.reduce((s, l) => s + l.q, 0);
 const totalPanier = () => r2(panier.reduce((s, l) => s + prixLigne(l) * l.q, 0));
 
 function ajouter(n, q, sel = {}) {
+  if (envoiEnCours) { toast('Envoi en cours…'); return false; }
   const lim = donnees.limites;
   if (nbArticles() + q > lim.articles) { toast(`${lim.articles} articles au plus par commande`); return false; }
   const ligne = { n, sel, q };
@@ -447,11 +493,12 @@ function ouvrirArticle(n, opts = {}) {
     const grp = donnees.options[g];
     const seul = grp.choices.length === 1;
     return h('fieldset', {},
-      h('legend', { class: 'surtitre' }, grp.label),
+      h('legend', { class: 'surtitre' }, estMixte(g) ? `${grp.label} · facultatif` : grp.label),
       h('div', { class: 'puces' }, grp.choices.map((c) => h('label', {},
-        h('input', { type: 'radio', name: `g${i}`, value: c.n, 'data-g': g, checked: seul || (opts.sel && opts.sel[g] === c.n), disabled: !peut }),
+        h('input', { type: 'radio', name: `g${i}`, value: c.n, 'data-g': g, checked: seul || (opts.sel && opts.sel[g] === c.n) || (estMixte(g) && !(opts.sel && opts.sel[g]) && c.n === NON), disabled: !peut }),
         h('span', {}, c.add ? `${c.n} +${euros(c.add)}` : c.n)))));
   }));
+  majMixte();
   $('#art-qte').textContent = '1';
   $('#art-erreur').textContent = '';
   $('#art-ajouter').hidden = !peut;
@@ -470,7 +517,17 @@ function majPrixFeuille() {
   const sel = choixFeuille(), complet = a.o.every((g) => sel[g]);
   $('#art-ajouter').textContent = complet ? `Ajouter · ${euros(prixLigne({ n: a.n, sel, q }) * q)}` : 'Ajouter';
 }
-$('#art-groupes').addEventListener('change', () => { $('#art-erreur').textContent = ''; majPrixFeuille(); });
+// Goût mixte : le goût déjà choisi n'est pas proposé en 2e goût.
+function majMixte() {
+  if (!peutCommander()) return;
+  const g1 = choixFeuille().gout;
+  for (const i of $('#art-groupes').querySelectorAll('input')) {
+    if (!estMixte(i.dataset.g)) continue;
+    i.disabled = i.value === g1; i.classList.toggle('pris', i.disabled);
+    if (i.disabled && i.checked) { i.checked = false; const non = $('#art-groupes').querySelector(`input[data-g="${i.dataset.g}"][value="${NON}"]`); if (non) non.checked = true; }
+  }
+}
+$('#art-groupes').addEventListener('change', () => { $('#art-erreur').textContent = ''; majMixte(); majPrixFeuille(); });
 $('#art-moins').onclick = () => { articleOuvert.q = Math.max(1, articleOuvert.q - 1); $('#art-qte').textContent = articleOuvert.q; majPrixFeuille(); };
 $('#art-plus').onclick = () => { articleOuvert.q = Math.min(donnees.limites.quantite, articleOuvert.q + 1); $('#art-qte').textContent = articleOuvert.q; majPrixFeuille(); };
 $('#art-fermer').onclick = () => fermerFeuille($('#feuille-article'));
@@ -479,6 +536,8 @@ $('#art-ajouter').onclick = () => {
   const sel = choixFeuille();
   const manque = a.o.find((g) => !sel[g]);
   if (manque) { $('#art-erreur').textContent = `Choisissez : ${donnees.options[manque].label.toLowerCase()}.`; return; }
+  const mixte = a.o.find((g) => estMixte(g) && sel[g] !== NON && sel[g] === sel.gout);
+  if (mixte) { $('#art-erreur').textContent = 'Mixte : choisissez 2 goûts différents.'; return; }
   const retirer = articleOuvert.retirer;
   if (ajouter(a.n, q, sel)) {
     if (retirer) { retirerLignes(retirer); }
@@ -491,9 +550,9 @@ $('#art-ajouter').onclick = () => {
 function afficherPanier() {
   $('#panier-erreur').textContent = '';
   $('#panier-lignes').replaceChildren(...panier.map((l, i) => {
-    const choix = Object.values(l.sel);
+    const choix = detailLigne(l);
     return h('div', { class: 'ligne-panier' },
-      h('div', {}, h('h3', {}, l.n), choix.length ? h('div', { class: 'details' }, choix.join(' · ')) : null, h('div', { class: 'montant' }, euros(prixLigne(l) * l.q))),
+      h('div', {}, h('h3', {}, l.n), choix ? h('div', { class: 'details' }, choix) : null, h('div', { class: 'montant' }, euros(prixLigne(l) * l.q))),
       h('div', { class: 'quantite' },
         h('button', { type: 'button', 'aria-label': `Retirer un ${l.n}`, onclick: () => changerQte(i, -1) }, l.q === 1 ? '×' : '−'),
         h('output', {}, l.q),
@@ -512,7 +571,7 @@ function changerQte(i, d) {
   if (!panier.length) return fermerFeuille($('#feuille-panier'));
   afficherPanier();
 }
-$('#ouvrir-panier').onclick = () => { afficherPanier(); ouvrirFeuille($('#feuille-panier')); prechauffer(); };
+$('#ouvrir-panier').onclick = () => { if (envoiEnCours) return toast('Envoi en cours…'); afficherPanier(); ouvrirFeuille($('#feuille-panier')); prechauffer(); };
 // En intérieur, le GPS met jusqu'à 10 s. Déjà autorisé : on le lance dès l'ouverture du panier, l'envoi reprend la
 // position obtenue (gardée 2 min par le téléphone) au lieu d'attendre. Jamais de demande d'autorisation ici.
 async function prechauffer() { if (peutCommander() && (await dejaAutorise())) position(); }
@@ -580,52 +639,71 @@ function afficherVerif(cas, message) {
 $('#verif-retour').onclick = () => vue(false);
 
 let envoiEnCours = false;
+// v41 : dès « Envoyer », le panier se ferme et une pastille « Envoi… » reste visible pendant la position et la réponse
+// de Google. « Envoyée » ne s'affiche qu'avec la réponse du serveur. En cas de souci, le panier se rouvre avec le message.
+function pastilleEnvoi(oui) {
+  const p = $('#pastille');
+  if (!oui) return afficherPastille();
+  p.hidden = false;
+  p.className = 'pastille-suivi pastille-suivi--nouvelle';
+  p.onclick = null;
+  p.replaceChildren(h('span', { class: 'point', 'aria-hidden': 'true' }), h('b', {}, 'Envoi…'));
+}
+function rouvrirPanier() {
+  if (estOuverte($('#feuille-panier'))) return;
+  afficherPanier();
+  ouvrirFeuille($('#feuille-panier'));
+}
 async function envoyer() {
   if (envoiEnCours || !panier.length || !peutCommander()) return;
   envoiEnCours = true;
   const bouton = $('#envoyer'), ok = $('#verif-ok');
   bouton.disabled = ok.disabled = true;
-  $('#verif').classList.add('attente');
-  ok.textContent = 'Vérification de la position…';
-  bouton.textContent = 'Vérification de la position…';
-  bouton.classList.add('en-cours'); ok.classList.add('en-cours');
   $('#panier-erreur').textContent = $('#verif-erreur').textContent = '';
+  if (estOuverte($('#feuille-panier'))) { fermeParEnvoi = true; fermerFeuille($('#feuille-panier')); }
+  vue(false);
+  pastilleEnvoi(true);
   let envoye = false;
   try {
     const { pos, erreur } = await position();
-    if (!pos) return afficherVerif(erreur === 'refus' ? 'refus' : 'introuvable');
-    ok.textContent = bouton.textContent = 'Envoi à l’équipe…';
+    if (!pos) { rouvrirPanier(); return afficherVerif(erreur === 'refus' ? 'refus' : 'introuvable'); }
     if (!envoiId) { envoiId = jeton(); ecrire(CLE_ENVOI, { id: envoiId, le: Date.now() }); }
     const envoyees = panier.map((l) => ({ n: l.n, sel: { ...l.sel }, q: l.q }));
-    const { commande } = await api('commander', { t: donnees.table, k, pos, envoi: envoiId, lines: envoyees }, appareil);
+    const envoi = { t: donnees.table, k, pos, envoi: envoiId, lines: envoyees };
+    if (!vuEnvoye && vuMs) envoi.vu = vuMs;
+    const { commande } = await api('commander', envoi, appareil);
     envoye = true;
-    vue(false);
+    if (envoi.vu) vuEnvoye = true;
     panier = [];
     sauverPanier(); majBadges(); afficherBarre();
     mesCommandes = [{ id: commande.id, le: Date.now(), t: table, lignes: envoyees }, ...mesCommandes.filter((c) => c.id !== commande.id)].slice(0, 12);
     sauverCommandes();
-    $('#panier-lignes').replaceChildren(h('div', { class: 'envoyee' },
-      h('div', { class: 'coche', 'aria-hidden': 'true' }, '✓'),
-      h('h2', {}, `Commande n° ${commande.numero} envoyée`),
-      h('p', {}, 'L’équipe la valide dans un instant. Vous la suivez en bas de l’écran.')));
-    $('#panier-total').parentElement.hidden = true;
-    bouton.hidden = true;
     navigator.vibrate?.([20, 40, 20]);
     afficherSuivi([commande], commande.id);
+    toast(`Commande n° ${commande.numero} envoyée`, 3000);
+    const carteSuivi = document.getElementById(`suivi-${commande.id}`);
+    if (carteSuivi && carteSuivi.scrollIntoView) carteSuivi.scrollIntoView({ block: 'center' });
     suivre();
   } catch (e) {
+    rouvrirPanier();
     if (e.code === 'loin') return afficherVerif('loin');
     if (e.code === 'imprecis') return afficherVerif('imprecis');
     if (e.code === 'position') return afficherVerif('introuvable');
     vue(false);
     $('#panier-erreur').textContent = e.message;
     if (['bloque', 'table_bloquee'].includes(e.code)) { panier = []; sauverPanier(); majBadges(); afficherBarre(); afficherPanier(); $('#panier-erreur').textContent = e.message; }
-    if (['panier', 'ferme', 'pause', 'table'].includes(e.code)) chargerCarte().then(() => { if (estOuverte($('#feuille-panier')) && panier.length) { afficherPanier(); $('#panier-erreur').textContent = e.message; } });
+    if (['panier', 'ferme', 'pause', 'table'].includes(e.code)) chargerCarte().then(() => {
+      if (!estOuverte($('#feuille-panier'))) return;
+      if (!panier.length) return fermerFeuille($('#feuille-panier'));
+      afficherPanier(); $('#panier-erreur').textContent = avisRetrait || e.message;
+    });
   } finally {
+    pastilleEnvoi(false);
     envoiEnCours = false;
     $('#verif').classList.remove('attente');
     bouton.classList.remove('en-cours'); ok.classList.remove('en-cours');
     bouton.textContent = 'Envoyer la commande';
+    bouton.hidden = false;
     if (!envoye) bouton.disabled = !panier.length || !peutCommander();
     ok.disabled = false;
     if (ok.classList.contains('en-cours') || /…$/.test(ok.textContent)) ok.textContent = VERIF.intro[2];
@@ -634,7 +712,9 @@ async function envoyer() {
 // Premier envoi : on explique pourquoi avant que le téléphone ne demande. Déjà autorisé : on envoie directement.
 $('#envoyer').onclick = async () => { if (await dejaAutorise()) envoyer(); else afficherVerif('intro'); };
 $('#verif-ok').onclick = envoyer;
-$('#feuille-panier').addEventListener('close', () => { vue(false); $('#envoyer').hidden = false; $('#panier-total').parentElement.hidden = false; $('#panier-erreur').textContent = ''; });
+// Fermeture faite par l'envoi : l'événement « close » (asynchrone sur <dialog>) ne doit pas effacer un écran rouvert aussitôt.
+let fermeParEnvoi = false;
+$('#feuille-panier').addEventListener('close', () => { if (fermeParEnvoi) { fermeParEnvoi = false; return; } vue(false); $('#envoyer').hidden = false; $('#panier-total').parentElement.hidden = false; $('#panier-erreur').textContent = ''; });
 
 // ── Suivi des commandes de ce téléphone ─────────────────────────────
 const TEXTES = {
@@ -706,7 +786,9 @@ async function suivre() {
     if (etat && donnees && (etat.ouvert !== donnees.etat.ouvert)) { donnees.etat = etat; afficherBandeau(); afficherBarre(); if (!etat.ouvert) chargerCarte.t = setTimeout(chargerCarte, 30000); }
     if (!commandes.some((c) => c.statut === 'nouvelle' || c.statut === 'validee')) return;
   } catch {}
-  if (!document.hidden) suivre.t = setTimeout(suivre, (donnees?.relecture ?? 10) * 1000);
+  // v41 : toutes les 5 s tant qu'une commande attend l'équipe, puis plus lentement (acceptée, servie).
+  const attend = suivies.some((c) => c.statut === 'nouvelle');
+  if (!document.hidden) suivre.t = setTimeout(suivre, attend ? 5000 : (donnees?.relecture ?? 10) * 1000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { suivre(); if (donnees && !peutCommander() && donnees.table) chargerCarte(); } });
 

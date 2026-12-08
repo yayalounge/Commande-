@@ -8,15 +8,15 @@
 <title>Commander · Yäya Lounge</title>
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self'; font-src 'self'; connect-src https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'; object-src 'none'">
-<!-- v3 : connexion à Google ouverte dès le chargement (la carte arrive plus vite) ; un seul CSS et un seul JS,
+<!-- v41 : depart.js lance l'appel « carte » dès le <head> ; la police (90 Ko) n'est plus préchargée (font-display: swap). v3 : connexion à Google ouverte dès le chargement (la carte arrive plus vite) ; un seul CSS et un seul JS,
      fabriqués par outils/construire-site.mjs, lisibles par les vieux téléphones. -->
 <link rel="preconnect" href="https://script.google.com">
 <link rel="preconnect" href="https://script.googleusercontent.com">
-<link rel="preload" href="assets/archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="assets/app.css">
 <link rel="icon" href="assets/logo.svg">
 <!-- Adresse de l’appli YÄYA du gérant (Apps Script, doPost). Elle ne donne accès à rien sans sa clé : seules la carte, la commande et le suivi passent. -->
 <meta name="yaya-api" content="https://script.google.com/macros/s/AKfycbzZaYllsA9jTa1GpMvdKFK1MX_KyLH4fV7vkuxDD_SAQ2sfzqd9R-oJkt9b5yhAe61j1g/exec">
+<script src="assets/depart.js"></script>
 <script src="assets/app.js" defer></script>
 </head>
 <body>

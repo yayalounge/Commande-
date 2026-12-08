@@ -115,6 +115,7 @@ dialog.feuille::backdrop { background: rgb(0 0 0 / 0.65); animation: fondu 0.3s;
 .puces span { display: inline-block; padding: 0.55rem 0.95rem; border: 1px solid var(--trait-fort); border-radius: 999px; font-size: 0.88rem; transition: background 0.15s, color 0.15s; }
 .puces input:checked + span { background: var(--blanc); color: var(--noir); border-color: var(--blanc); }
 .puces input:focus-visible + span { outline: 1px solid var(--blanc); outline-offset: 3px; }
+.puces input.pris + span { opacity: 0.35; }
 .feuille .champ { margin-top: 1.2rem; display: grid; gap: 0.5rem; }
 .feuille input[type='text']:focus-visible { outline: none; border-color: var(--blanc); }
 .feuille input[type='text'] { width: 100%; min-height: 3rem; padding: 0 1rem; border: 1px solid var(--trait-fort); border-radius: 12px; background: var(--noir); font-size: 16px; }

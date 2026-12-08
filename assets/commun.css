@@ -58,7 +58,7 @@ h1, h2, h3, p { margin: 0; font-weight: 400; }
 .toast {
   position: fixed; left: 50%; bottom: calc(6.5rem + env(safe-area-inset-bottom)); z-index: 60; transform: translate(-50%, 1rem);
   padding: 0.7rem 1.2rem; border-radius: 999px; background: var(--blanc); color: var(--noir); font-size: 0.85rem; font-weight: 500;
-  opacity: 0; pointer-events: none; transition: opacity 0.25s, transform 0.35s var(--ease); white-space: nowrap;
+  opacity: 0; pointer-events: none; transition: opacity 0.25s, transform 0.35s var(--ease); white-space: normal; width: max-content; max-width: calc(100vw - 2rem); text-align: center;
 }
 .toast.visible { opacity: 1; transform: translate(-50%, 0); }
 
