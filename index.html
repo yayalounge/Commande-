@@ -7,16 +7,20 @@
 <meta name="theme-color" content="#050505">
 <title>Commander · Yäya Lounge</title>
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self'; font-src 'self'; connect-src https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'; object-src 'none'">
-<!-- v41 : depart.js lance l'appel « carte » dès le <head> ; la police (90 Ko) n'est plus préchargée (font-display: swap). v3 : connexion à Google ouverte dès le chargement (la carte arrive plus vite) ; un seul CSS et un seul JS,
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self' https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'; object-src 'none'">
+<!-- v42 : depart.js charge aussi assets/carte.json (carte figée, même site : connect-src 'self') au premier scan.
+     v41 : depart.js lance l'appel « carte » dès le <head> ; la police (90 Ko) n'est plus préchargée (font-display: swap). v3 : connexion à Google ouverte dès le chargement (la carte arrive plus vite) ; un seul CSS et un seul JS,
      fabriqués par outils/construire-site.mjs, lisibles par les vieux téléphones. -->
-<link rel="preconnect" href="https://script.google.com">
-<link rel="preconnect" href="https://script.googleusercontent.com">
-<link rel="stylesheet" href="assets/app.css">
-<link rel="icon" href="assets/logo.svg">
 <!-- Adresse de l’appli YÄYA du gérant (Apps Script, doPost). Elle ne donne accès à rien sans sa clé : seules la carte, la commande et le suivi passent. -->
 <meta name="yaya-api" content="https://script.google.com/macros/s/AKfycbzZaYllsA9jTa1GpMvdKFK1MX_KyLH4fV7vkuxDD_SAQ2sfzqd9R-oJkt9b5yhAe61j1g/exec">
+<link rel="preconnect" href="https://script.google.com">
+<link rel="preconnect" href="https://script.googleusercontent.com">
+<link rel="preload" href="assets/app.css" as="style">
+<link rel="preload" href="assets/app.js" as="script">
+<!-- v42 : depart.js avant la feuille de style (un script attend le CSS demandé avant lui) ; CSS et JS préchargés en parallèle. -->
 <script src="assets/depart.js"></script>
+<link rel="stylesheet" href="assets/app.css">
+<link rel="icon" href="assets/logo.svg">
 <script src="assets/app.js" defer></script>
 </head>
 <body>

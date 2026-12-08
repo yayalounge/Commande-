@@ -176,13 +176,26 @@ async function carteDepart() {
   if (r && r.statut >= 200 && r.statut <= 299 && r.corps && Array.isArray(r.corps.carte)) return r.corps;
   return api('carte', table, k);
 }
+// v42 · Premier scan : la carte figée du site (assets/carte.json, lancée par depart.js) s'affiche si rien n'est gardé sur
+// le téléphone et que Google n'a pas encore répondu. Lecture seule tant que la carte fraîche n'est pas là (voir envoyer).
+const carteValide = (d) => !!(d && Array.isArray(d.carte) && d.carte.length && d.options && typeof d.options === 'object' && d.etat);
+function carteFigee() {
+  const p = window.yayaFigee;
+  window.yayaFigee = null;
+  if (!p || typeof p.then !== 'function') return;
+  p.then((f) => {
+    const d = f && f.donnees;
+    if (donnees || fraiche || !carteValide(d) || Date.now() - (f.le || 0) > 7 * 86400_000) return; // plus de 7 jours : ignorée
+    // La table n'est connue qu'avec la réponse de l'appli (signature vérifiée) : en attendant, celle du QR.
+    appliquerCarte({ ...d, table: table && k ? table : null }, true);
+  }, () => {});
+}
 // Durée « carte visible » (ms depuis l'ouverture de la page), envoyée une fois avec la commande suivante.
 let vuMs = 0, vuEnvoye = false;
 const noterVu = () => { if (!vuMs && typeof performance === 'object' && performance.now) vuMs = Math.round(performance.now()); };
 async function chargerCarte() {
   clearTimeout(chargerCarte.t);
-  const avantJson = donnees && JSON.stringify(donnees.carte) + JSON.stringify(donnees.options);
-  if (!donnees) { const g = carteGardee(); if (g) appliquerCarte(g, true); }
+  if (!donnees) { const g = carteGardee(); if (g) appliquerCarte(g, true); else carteFigee(); }
   let d;
   try {
     d = await carteDepart();
@@ -191,9 +204,13 @@ async function chargerCarte() {
     chargerCarte.t = setTimeout(chargerCarte, 8000);
     return;
   }
+  // v42 : comparée à ce qui est affiché à l'arrivée (carte gardée ou figée) : redessinée seulement si elle a changé.
+  const empreinte = (x) => x && JSON.stringify([x.carte, x.options, x.top, x.assoc, !!x.table, x.etat && x.etat.ouvert]); // + service ouvert : les « + » en dépendent
+  const redessiner = empreinte(donnees) !== empreinte(d) || !document.querySelector('.produit');
   fraiche = true;
+  document.documentElement.setAttribute('data-carte', 'fraiche');
   ecrire(CLE_CARTE, { le: Date.now(), t: table, k, donnees: d });
-  appliquerCarte(d, avantJson !== JSON.stringify(d.carte) + JSON.stringify(d.options) || !document.querySelector('.produit'));
+  appliquerCarte(d, redessiner);
 }
 function appliquerCarte(d, redessiner) {
   donnees = d;
@@ -252,8 +269,9 @@ function afficherCarte() {
 
 function produit(a) {
   const detail = a.sub || (a.o.length === 1 ? (donnees.options[a.o[0]]?.choices ?? []).slice(0, 5).map((c) => c.n).join(' · ') : '');
-  const el = h('div', { class: `produit${a.photo ? '' : ' sans-photo'}`, onclick: () => ouvrirArticle(a.n) },
-    h('div', { class: 'vignette' }, a.photo ? h('img', { src: mini(a.photo), alt: '', loading: 'lazy', decoding: 'async', width: 84, height: 84, onerror: (e) => e.target.closest('.produit').classList.add('sans-photo') }) : null),
+  // v42 : pas de photo (ou photo introuvable) = pas de vignette du tout, la ligne se met en page sans image.
+  const el = h('div', { class: `produit${a.photo ? '' : ' sans-photo'}${estFormule(a) ? ' formule' : ''}`, onclick: () => ouvrirArticle(a.n) },
+    a.photo ? h('div', { class: 'vignette' }, h('img', { src: mini(a.photo), alt: '', loading: 'lazy', decoding: 'async', width: 168, height: 168, onerror: (e) => { const p = e.target.closest('.produit'); p.classList.add('sans-photo'); e.target.parentNode.remove(); } })) : null,
     h('div', { class: 'infos' }, h('h3', {}, a.n, populaire(a.n) ? h('span', { class: 'populaire' }, 'Populaire') : null), detail ? h('p', {}, detail) : null, h('div', { class: 'prix' }, prixAffiche(a))),
     // Sans option : − et + directement sur la carte. Avec options : la feuille s'ouvre pour choisir.
     h('div', { class: 'pas' },
@@ -324,6 +342,10 @@ function observerRubriques() {
 const norm = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’'`]/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
 const estFormule = (a) => /formule|menu/i.test(a.cat || '');
 const estBoisson = (a) => /boisson|soft|mocktail|smoothie|jus/i.test(a.cat || '');
+// v42 : un supplément (« Tête supplémentaire », « Tête Quasar supplémentaire », extra…) n'a de sens qu'ajouté à une
+// chicha : jamais proposé seul (souvent pris avec, plus commandés, étiquette Populaire). Il reste commandable sur la carte.
+const estSupplement = (a) => !!a && (/suppl[eé]ment|\bsuppl\b|\bextra\b|\ben plus\b/i.test(a.n + ' ' + (a.cat || '')) || (/chicha/i.test(a.cat || '') && /^t[eê]te\b/i.test(a.n)));
+const aProposer = (n) => articles.has(n) && !estFormule(articles.get(n)) && !estSupplement(articles.get(n));
 let formules = [];
 function preparerFormules() {
   formules = [];
@@ -406,20 +428,27 @@ function retirerLignes(cles) {
 function suggestionsCompleter() {
   const dans = new Set(panier.map((l) => l.n)), score = new Map();
   panier.forEach((l) => (donnees.assoc?.[l.n] ?? []).forEach((b, i) => score.set(b, (score.get(b) || 0) + 10 - i)));
-  let L = [...score.keys()].sort((a, b) => score.get(b) - score.get(a));
-  if (!L.length) L = donnees.top ?? [];
-  return L.filter((n) => !dans.has(n) && articles.has(n) && !estFormule(articles.get(n))).slice(0, 4).map((n) => articles.get(n));
+  const ok = (n) => !dans.has(n) && aProposer(n);
+  const liees = [...score.keys()].sort((a, b) => score.get(b) - score.get(a)).filter(ok);
+  // Moins de 2 associations utilisables (suppléments, formules, articles déjà pris retirés) : on complète avec les plus commandés.
+  const L = liees.length >= 2 ? liees : [...liees, ...(donnees.top ?? []).filter((n) => ok(n) && !liees.includes(n))];
+  // Avec photo d'abord (photo ou rien) ; un article sans photo ne reste que s'il faut remplir la rangée.
+  const A = L.map((n) => articles.get(n)), choix = A.filter((a) => a.photo).concat(A.filter((a) => !a.photo)).slice(0, 4);
+  choix.liees = liees.length >= 2;
+  return choix;
 }
-const populaire = (n) => (donnees.top ?? []).slice(0, 3).includes(n);
+const populaire = (n) => (donnees.top ?? []).filter((x) => articles.has(x) && !estSupplement(articles.get(x))).slice(0, 3).includes(n);
 function tuile(a, petite) {
-  return h('div', { class: `tuile${petite ? ' petite' : ''}`, onclick: () => ouvrirArticle(a.n) },
-    h('div', { class: 'tuile-photo' }, a.photo ? h('img', { src: mini(a.photo), alt: '', loading: 'lazy', decoding: 'async', width: 84, height: 84, onerror: (e) => e.target.remove() }) : h('span', {}, a.n.slice(0, 1))),
+  // v42 : photo s'il y en a une, sinon rien (plus de lettre à la place) ; photo introuvable : le cadre disparaît aussi.
+  return h('div', { class: `tuile${petite ? ' petite' : ''}${a.photo ? '' : ' sans-photo'}`, 'data-n': a.n, onclick: () => ouvrirArticle(a.n) },
+    a.photo ? h('div', { class: 'tuile-photo' }, h('img', { src: mini(a.photo), alt: '', loading: 'lazy', decoding: 'async', width: 168, height: 168, onerror: (e) => { e.target.closest('.tuile').classList.add('sans-photo'); e.target.parentNode.remove(); } })) : null,
     h('div', { class: 'tuile-nom' }, a.n),
+    a.photo || !a.sub ? null : h('div', { class: 'tuile-desc' }, a.sub),
     h('div', { class: 'tuile-bas' }, h('span', {}, prixAffiche(a)),
       peutCommander() ? h('button', { class: 'ajouter mini-plus', type: 'button', 'aria-label': `Ajouter ${a.n}`, onclick: (e) => { e.stopPropagation(); ajoutRapide(a.n); if (estOuverte($('#feuille-panier'))) afficherPanier(); } }, '+') : null));
 }
 function vitrine() {
-  const L = (donnees.top ?? []).map((n) => articles.get(n)).filter((a) => a && a.photo && !/chicha|t[eê]te/i.test(a.cat + ' ' + a.n)).slice(0, 6);
+  const L = (donnees.top ?? []).map((n) => articles.get(n)).filter((a) => a && a.photo && !estSupplement(a) && !/chicha|t[eê]te/i.test(a.cat + ' ' + a.n)).slice(0, 6);
   if (L.length < 3) return h('div', { hidden: true });
   return h('section', { class: 'vitrine', 'aria-label': 'Les plus commandés' }, h('h2', {}, 'Les plus commandés'), h('div', { class: 'vitrine-liste' }, L.map((a) => tuile(a))));
 }
@@ -436,7 +465,7 @@ function afficherSuggestions() {
         h('div', {}, h('span', { class: 'surtitre' }, 'Formule'), h('h3', {}, `Passez en ${e.F.n}`), h('p', {}, texte), e.F.sub ? h('p', { class: 'offre-detail' }, e.F.sub) : null),
         h('button', { class: 'btn btn--plein', type: 'button', onclick: () => ouvrirArticle(e.F.n, { sel: e.sel, retirer: e.retirer }) }, 'Choisir'));
     }),
-    C.length ? h('div', { class: 'completer' }, h('span', { class: 'surtitre' }, panier.some((l) => donnees.assoc?.[l.n]) ? 'Souvent pris avec' : 'Les plus commandés'), h('div', { class: 'completer-liste' }, C.map((a) => tuile(a, true)))) : null);
+    C.length ? h('div', { class: 'completer' }, h('span', { class: 'surtitre' }, C.liees ? 'Souvent pris avec' : 'Les plus commandés'), h('div', { class: 'completer-liste' }, C.map((a) => tuile(a, true)))) : null);
 }
 
 // ── Panier ──────────────────────────────────────────────────────────
@@ -456,10 +485,18 @@ function ajouter(n, q, sel = {}) {
   sauverPanier();
   majBadges();
   afficherBarre(true);
+  rebond(n);
   navigator.vibrate?.(12);
   return true;
 }
 
+// v42 · retour visuel : la ligne (et la tuile) de l'article ajouté rebondit, le bouton panier aussi (afficherBarre).
+function rebond(n) {
+  for (const el of document.querySelectorAll('.produit, .tuile')) {
+    if ((el.dataset.n || '') !== n) continue;
+    el.classList.remove('ajoute'); void el.offsetWidth; el.classList.add('ajoute');
+  }
+}
 function ajoutRapide(n) {
   const a = articles.get(n);
   if (!peutCommander() || a.o.length) return ouvrirArticle(n);
@@ -656,6 +693,8 @@ function rouvrirPanier() {
 }
 async function envoyer() {
   if (envoiEnCours || !panier.length || !peutCommander()) return;
+  // v42 : jamais d'envoi sur une carte gardée ou figée (prix, service ouvert) : on attend la réponse de l'appli.
+  if (!fraiche) return toast('La carte se met à jour, réessayez dans un instant.', 2500);
   envoiEnCours = true;
   const bouton = $('#envoyer'), ok = $('#verif-ok');
   bouton.disabled = ok.disabled = true;
