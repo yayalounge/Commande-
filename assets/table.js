@@ -15,7 +15,8 @@ const h = (tag, attrs = {}, ...enfants) => {
   return e;
 };
 const r2 = (v) => Math.round(v * 100) / 100;
-const euros = (v) => (Number.isInteger(r2(v)) ? String(r2(v)) : r2(v).toFixed(2).replace('.', ',')) + ' €';
+// v44 : espace insécable avant « € » (le prix ne se coupe jamais en fin de ligne).
+const euros = (v) => (Number.isInteger(r2(v)) ? String(r2(v)) : r2(v).toFixed(2).replace('.', ',')) + '\u00a0€';
 const heure = (iso) => new Date(iso).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }).replace(':', ' h ');
 const lire = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const ecrire = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
@@ -136,9 +137,11 @@ const adds = (g) => { const l = (donnees.options[g]?.choices ?? []).map((c) => +
 const prixMini = (a) => r2(a.o.reduce((s, g) => s + Math.min(...adds(g)), a.p));
 const prixMaxi = (a) => r2(a.o.reduce((s, g) => s + Math.max(...adds(g)), a.p));
 const prixAffiche = (a) => (prixMini(a) !== prixMaxi(a) ? `dès ${euros(prixMini(a))}` : euros(prixMini(a)));
-// Photos : vignettes JPEG légères (photos/mini/, ~4 Ko) dans la liste ; grande photo WebP dans la feuille, JPEG
-// si le téléphone ne lit pas le WebP (iPhone < iOS 14).
+// Photos : vignettes JPEG 240 px (photos/mini/, ~6 Ko) dans les lignes et les suggestions ; JPEG 480 px (photos/moyen/,
+// ~17 Ko) dans la vitrine et les galeries ; grande photo WebP dans la feuille, JPEG si le téléphone ne lit pas le WebP
+// (iPhone < iOS 14). Les tailles se refont avec outils/photos.sh.
 const mini = (photo) => photo.replace(/^photos\/(.+)\.webp$/, 'photos/mini/$1.jpg');
+const moyen = (photo) => photo.replace(/^photos\/(.+)\.webp$/, 'photos/moyen/$1.jpg');
 const grandeJpg = (photo) => photo.replace(/^photos\/(.+)\.webp$/, 'photos/jpg/$1.jpg');
 let avisRetrait = '';
 // Ce qui a disparu de la carte : le choix retiré (ex. un goût) si l'article existe encore, sinon l'article.
@@ -214,7 +217,8 @@ async function chargerCarte() {
 }
 function appliquerCarte(d, redessiner) {
   donnees = d;
-  articles = new Map(donnees.carte.flatMap((c) => c.articles.map((a) => [a.n, { ...a, cat: c.nom }])));
+  let i = 0;
+  articles = new Map(donnees.carte.flatMap((c) => c.articles.map((a) => [a.n, { ...a, cat: c.nom, i: i++ }])));
   preparerFormules();
   // v41 : seulement avec la carte fraîche (une carte gardée sur le téléphone peut être périmée dans les deux sens).
   avisRetrait = '';
@@ -254,29 +258,67 @@ function afficherBandeau() {
   document.body.classList.toggle('lecture', !peutCommander());
 }
 
+// v44 · Refonte « donner faim » : une vitrine « À manger » en haut (grandes photos des plats), les rubriques riches en
+// photos (plats, desserts, mocktails…) en galerie de cartes, les formules avec leur économie calculée. Rien d'écrit en
+// dur : rubriques, photos, prix et formules viennent de la carte du Sheets ; l'ordre des rubriques reste celui du Sheets.
+let nbImg = 0; // la première photo de la page part tout de suite, en priorité ; les autres quand elles approchent de l'écran
+function photo(src, taille) {
+  const i = nbImg++;
+  return h('img', { src, alt: '', loading: i < 1 ? null : 'lazy', fetchpriority: i === 0 ? 'high' : null, decoding: 'async', width: taille, height: taille,
+    onerror: (e) => { const p = e.target.closest('.produit, .tuile, .relance-art'); if (p) p.classList.add('sans-photo'); e.target.parentNode.remove(); } });
+}
+const estGalerie = (c) => { const n = c.articles.filter((a) => a.photo).length; return n >= 2 && n * 2 >= c.articles.length && !/chicha|formule|menu/i.test(c.nom); };
 function afficherCarte() {
   const nav = $('#rubriques');
   nav.replaceChildren(...donnees.carte.map((c, i) => h('a', { href: `#r${i}` }, c.nom)));
   nav.hidden = donnees.carte.length < 2;
-  $('#carte').replaceChildren(vitrine(), ...donnees.carte.map((c, i) =>
-    h('section', { class: 'rubrique', id: `r${i}`, 'aria-labelledby': `t${i}` },
+  // v44 : hauteur de l'en-tête lue AVANT d'insérer la carte (calcul de mise en page instantané) ; lue après, elle forçait
+  // la mise en page de toute la carte en plus de celle de l'affichage (~150 ms sur un téléphone lent).
+  document.documentElement.style.setProperty('--haut-entete', `${$('#entete').offsetHeight}px`);
+  nbImg = 0;
+  $('#carte').replaceChildren(vitrine(), ...donnees.carte.map((c, i) => {
+    const gal = estGalerie(c);
+    return h('section', { class: `rubrique${gal ? ' rubrique--galerie' : ''}`, id: `r${i}`, 'aria-labelledby': `t${i}` },
       h('h2', { id: `t${i}` }, c.nom),
       /chicha/i.test(c.nom) ? h('p', { class: 'note' }, 'Réservée aux personnes majeures.') : null,
-      c.articles.map((a) => produit(articles.get(a.n))))));
+      gal ? h('div', { class: 'galerie' }, c.articles.map((a) => produit(articles.get(a.n), true))) : c.articles.map((a) => produit(articles.get(a.n))));
+  }));
   observerRubriques();
   majBadges();
 }
 
-function produit(a) {
+// Ligne de prix : « dès 10 € · boisson comprise » (d'après le nom du groupe de choix), formule : prix séparé barré et économie.
+function lignePrix(a) {
+  const compris = a.o.map((g) => donnees.options[g]?.label || '').find((l) => /compris/i.test(l) && !norm(a.sub).includes(norm(l)));
+  const eco = economie(a);
+  return h('div', { class: 'prix' }, prixAffiche(a),
+    eco ? [' ', h('s', { class: 'prix-separe', 'aria-label': `au lieu de ${euros(eco.separe)}` }, euros(eco.separe)), ' ', h('span', { class: 'eco' }, `−${euros(eco.gain)}`)] : null,
+    compris ? h('span', { class: 'prix-note' }, ' · ' + compris.toLowerCase()) : null);
+}
+function produit(a, galerie) {
   const detail = a.sub || (a.o.length === 1 ? (donnees.options[a.o[0]]?.choices ?? []).slice(0, 5).map((c) => c.n).join(' · ') : '');
-  // v42 : pas de photo (ou photo introuvable) = pas de vignette du tout, la ligne se met en page sans image.
-  const el = h('div', { class: `produit${a.photo ? '' : ' sans-photo'}${estFormule(a) ? ' formule' : ''}`, onclick: () => ouvrirArticle(a.n) },
-    a.photo ? h('div', { class: 'vignette' }, h('img', { src: mini(a.photo), alt: '', loading: 'lazy', decoding: 'async', width: 168, height: 168, onerror: (e) => { const p = e.target.closest('.produit'); p.classList.add('sans-photo'); e.target.parentNode.remove(); } })) : null,
-    h('div', { class: 'infos' }, h('h3', {}, a.n, populaire(a.n) ? h('span', { class: 'populaire' }, 'Populaire') : null), detail ? h('p', {}, detail) : null, h('div', { class: 'prix' }, prixAffiche(a))),
-    // Sans option : − et + directement sur la carte. Avec options : la feuille s'ouvre pour choisir.
-    h('div', { class: 'pas' },
-      a.o.length ? null : h('button', { class: 'moins', type: 'button', 'aria-label': `Retirer un ${a.n}`, onclick: (e) => { e.stopPropagation(); retirerUn(a.n); } }, '−'),
-      h('button', { class: 'ajouter', type: 'button', 'aria-label': `Ajouter ${a.n}`, onclick: (e) => { e.stopPropagation(); ajoutRapide(a.n); } }, '+')));
+  const F = estFormule(a) ? formules.find((x) => x.F.n === a.n) : null;
+  // Formule : les vraies photos des articles qu'elle contient (jamais une photo d'un autre plat à sa place).
+  const vus = F ? [...new Set(F.comps.filter((c) => c.n && articles.get(c.n)?.photo).map((c) => c.n))].slice(0, 3) : [];
+  const pas = h('div', { class: 'pas' },
+    a.o.length ? null : h('button', { class: 'moins', type: 'button', 'aria-label': `Retirer un ${a.n}`, onclick: (e) => { e.stopPropagation(); retirerUn(a.n); } }, '−'),
+    h('button', { class: 'ajouter', type: 'button', 'aria-label': `Ajouter ${a.n}`, onclick: (e) => { e.stopPropagation(); ajoutRapide(a.n); } }, '+'));
+  const titre = h('h3', {}, a.n, populaire(a.n) ? h('span', { class: 'populaire' }, 'Populaire') : null);
+  let el;
+  if (galerie) {
+    // Galerie : grande photo (480 px, nette sur iPhone), nom, détail, puis prix et « + » sur la même ligne.
+    el = h('div', { class: `produit carte-photo${a.photo ? '' : ' sans-photo'}`, onclick: () => ouvrirArticle(a.n) },
+      a.photo ? h('div', { class: 'cadre' }, photo(moyen(a.photo), 480)) : null,
+      h('div', { class: 'infos' }, titre, detail ? h('p', {}, detail) : null),
+      h('div', { class: 'bas' }, lignePrix(a), pas));
+  } else {
+    // v42 : pas de photo (ou photo introuvable) = pas de vignette du tout, la ligne se met en page sans image.
+    el = h('div', { class: `produit${a.photo ? '' : ' sans-photo'}${F ? ' formule' : ''}`, onclick: () => ouvrirArticle(a.n) },
+      a.photo ? h('div', { class: 'vignette' }, photo(mini(a.photo), 240)) : null,
+      h('div', { class: 'infos' }, titre, detail ? h('p', {}, detail) : null, lignePrix(a),
+        vus.length ? h('div', { class: 'formule-photos', 'aria-hidden': 'true' }, vus.map((n) => h('span', {}, photo(mini(articles.get(n).photo), 240)))) : null),
+      pas);
+  }
   el.dataset.n = a.n;
   return el;
 }
@@ -305,6 +347,13 @@ function retirerUn(n) {
   }
 }
 
+function allerA(id) {
+  const cible = document.getElementById(id), nav = $('#rubriques');
+  if (!cible) return;
+  if (observerRubriques.activer) observerRubriques.activer(id);
+  const y = cible.getBoundingClientRect().top + scrollY - $('#entete').offsetHeight - nav.offsetHeight + 4;
+  try { scrollTo({ top: y, behavior: 'smooth' }); } catch { scrollTo(0, y); }
+}
 function observerRubriques() {
   const nav = $('#rubriques');
   const liens = [...nav.querySelectorAll('a')];
@@ -317,16 +366,9 @@ function observerRubriques() {
     if (actif) nav.scrollLeft = actif.offsetLeft - (nav.clientWidth - actif.offsetWidth) / 2;
   };
   // Toucher une rubrique : défilement jusqu'au titre, sous l'en-tête et la barre des rubriques.
-  for (const l of liens) l.onclick = (e) => {
-    e.preventDefault();
-    const cible = document.getElementById(l.getAttribute('href').slice(1));
-    if (!cible) return;
-    activer(cible.id);
-    const y = cible.getBoundingClientRect().top + scrollY - $('#entete').offsetHeight - nav.offsetHeight + 4;
-    try { scrollTo({ top: y, behavior: 'smooth' }); } catch { scrollTo(0, y); }
-  };
+  for (const l of liens) l.onclick = (e) => { e.preventDefault(); allerA(l.getAttribute('href').slice(1)); };
+  observerRubriques.activer = activer;
   if (observerRubriques.obs) observerRubriques.obs.disconnect();
-  document.documentElement.style.setProperty('--haut-entete', `${$('#entete').offsetHeight}px`);
   if (typeof IntersectionObserver !== 'function') return; // iPhone < iOS 12.2 : pas de suivi de la rubrique
   observerRubriques.obs = new IntersectionObserver((entrees) => {
     for (const e of entrees) if (e.isIntersecting) activer(e.target.id);
@@ -334,12 +376,18 @@ function observerRubriques() {
   document.querySelectorAll('.rubrique').forEach((s) => observerRubriques.obs.observe(s));
 }
 
-// ── Suggestions (v3) : formules, « Souvent pris avec », « Les plus commandés » ──
-// Tout vient de la carte du Sheets et des ventes réelles (60 jours) : rien n'est écrit en dur ici. Une formule est
-// lue dans sa description (« Yäya Smash, frites, soft ») : chaque élément est soit un article de la carte, soit un
-// groupe de choix de la formule (Soft, Dessert, Mocktail, Pâtes). Les prix viennent de la carte ; l'appli du gérant
+// ── Suggestions (v3, refaites en v44) : formules, compléments par règles, « Souvent pris avec » en dernier recours ──
+// Tout vient de la carte du Sheets (rubriques, groupes de choix, prix) et des ventes réelles (60 jours) : aucun nom
+// d'article écrit en dur. Une formule est lue dans sa description (« Yäya Smash, frites, soft ») : chaque élément est soit
+// un article de la carte, soit un groupe de choix de la formule (Soft, Dessert, Mocktail, Pâtes). L'appli du gérant
 // recalcule tout à l'envoi.
-const norm = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’'`]/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+// Règles (v44) : jamais de supplément seul ; jamais une boisson déjà comprise dans la chicha quand il y a une chicha ;
+// photo ou rien ; 2 suggestions au plus par écran (panier : 1 formule + 1 article, ou 2 articles) ; rien n'est ajouté
+// sans un toucher du client ; une seule relance par article, au moment où il l'ajoute.
+// Mémorisé (v44) : les calculs de formules comparent des centaines de noms, à chaque affichage de la carte.
+const normMemo = new Map();
+const norm = (x) => { const k = String(x || ''); let v = normMemo.get(k); if (v == null) { v = normBrut(k); normMemo.set(k, v); } return v; };
+const normBrut = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’'`]/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
 const estFormule = (a) => /formule|menu/i.test(a.cat || '');
 const estBoisson = (a) => /boisson|soft|mocktail|smoothie|jus/i.test(a.cat || '');
 // v42 : un supplément (« Tête supplémentaire », « Tête Quasar supplémentaire », extra…) n'a de sens qu'ajouté à une
@@ -355,6 +403,10 @@ function preparerFormules() {
     const comps = morceaux.map((t) => resoudre(t, F)).filter(Boolean);
     if (comps.length === morceaux.length && comps.length >= 2) formules.push({ F, comps });
   }
+  preparerCompris();
+  const L = lignesUnite();
+  for (const f of formules) for (const c of f.comps) Object.assign(c, analyserComp(c, L));
+  preparerPopulaires();
 }
 function resoudre(t, F) {
   const nt = norm(t);
@@ -403,13 +455,31 @@ function suggestionsFormules() {
     if (n === comps.length && delta >= 0) return null; // déjà tout, et la formule ne coûte pas moins : rien à gagner
     return { F, comps, lien, n, complet: n === comps.length, delta };
   }).filter(Boolean).sort((x, y) => (y.complet - x.complet) || (y.n - x.n) || (x.delta - y.delta));
+  // v44 · Échelle de formules : une formule déjà prise (Duo Pasta) peut passer à la suivante qui contient les mêmes choix
+  // et un élément de plus (Trio Pasta : + dessert). Proposée seulement si elle coûte plus (vrai ajout), jamais en remise.
+  unites.forEach((u, i) => {
+    const F1 = articles.get(u.l.n);
+    if (!F1 || !estFormule(F1)) return;
+    const f1 = formules.find((x) => x.F.n === F1.n);
+    if (!f1) return;
+    const meme = (c, d) => (c.n ? c.n === d.n : c.g === d.g);
+    for (const { F, comps } of formules) {
+      // La suivante contient tous les éléments de celle-ci (mêmes articles, mêmes groupes de choix), plus d'autres.
+      if (F.n === F1.n || comps.length <= f1.comps.length || !f1.comps.every((c) => comps.some((d) => meme(c, d)))) continue;
+      const sel = { ...u.l.sel };
+      const delta = r2(prixLigne({ n: F.n, sel }) - u.prix);
+      if (delta <= 0) continue;
+      const manque = comps.filter((c) => !f1.comps.some((d) => meme(c, d))).map((c) => c.t.toLowerCase());
+      essais.push({ F, comps, lien: [{ i, sel }], n: 1, complet: false, delta, manque, echelle: true });
+    }
+  });
   for (const e of essais) {
     const idx = e.lien.filter(Boolean).map((x) => x.i);
     if (idx.some((i) => prises.has(i))) continue;
     idx.forEach((i) => prises.add(i));
     e.retirer = idx.map((i) => unites[i].cle);
     e.sel = Object.assign({}, ...e.lien.filter(Boolean).map((x) => x.sel));
-    e.manque = e.comps.filter((_, k) => !e.lien[k]).map((c) => c.t.toLowerCase());
+    if (!e.echelle) e.manque = e.comps.filter((_, k) => !e.lien[k]).map((c) => c.t.toLowerCase());
     out.push(e);
     if (out.length >= 2) break;
   }
@@ -424,48 +494,190 @@ function retirerLignes(cles) {
   }
   sauverPanier(); majBadges(); afficherBarre();
 }
-// « Souvent pris avec » : d'après les vraies additions ; sinon les plus commandés.
-function suggestionsCompleter() {
-  const dans = new Set(panier.map((l) => l.n)), score = new Map();
-  panier.forEach((l) => (donnees.assoc?.[l.n] ?? []).forEach((b, i) => score.set(b, (score.get(b) || 0) + 10 - i)));
-  const ok = (n) => !dans.has(n) && aProposer(n);
-  const liees = [...score.keys()].sort((a, b) => score.get(b) - score.get(a)).filter(ok);
-  // Moins de 2 associations utilisables (suppléments, formules, articles déjà pris retirés) : on complète avec les plus commandés.
-  const L = liees.length >= 2 ? liees : [...liees, ...(donnees.top ?? []).filter((n) => ok(n) && !liees.includes(n))];
-  // Avec photo d'abord (photo ou rien) ; un article sans photo ne reste que s'il faut remplir la rangée.
-  const A = L.map((n) => articles.get(n)), choix = A.filter((a) => a.photo).concat(A.filter((a) => !a.photo)).slice(0, 4);
-  choix.liees = liees.length >= 2;
-  return choix;
+// Genres d'articles, lus dans le nom de la rubrique du Sheets (jamais dans le nom de l'article).
+const estChicha = (a) => !!a && /chicha/i.test(a.cat || '');
+const estDessert = (a) => !!a && /dessert|sucr|gourmand/i.test(a.cat || '');
+const estPlat = (a) => !!a && !estFormule(a) && !estBoisson(a) && !estDessert(a) && !estChicha(a) && !estSupplement(a);
+const genre = (a) => (estPlat(a) ? 'plat' : estDessert(a) ? 'dessert' : estBoisson(a) ? 'boisson' : estChicha(a) ? 'chicha' : '');
+// Boissons comprises avec la chicha : les choix d'un groupe de la chicha dont le nom dit « compris » (« Boisson comprise »).
+// Un article l'est aussi si tous les choix de son premier groupe le sont (Softs : Coca, Oasis…).
+let compris = new Set();
+function preparerCompris() {
+  compris = new Set();
+  for (const a of articles.values()) if (estChicha(a)) for (const g of a.o) { const G = donnees.options[g]; if (G && /compris/i.test(G.label)) G.choices.forEach((c) => compris.add(norm(c.n))); }
 }
-const populaire = (n) => (donnees.top ?? []).filter((x) => articles.has(x) && !estSupplement(articles.get(x))).slice(0, 3).includes(n);
-function tuile(a, petite) {
+const estCompris = (a) => compris.has(norm(a.n)) || (a.o.length > 0 && (donnees.options[a.o[0]]?.choices ?? []).length > 0 && donnees.options[a.o[0]].choices.every((c) => compris.has(norm(c.n))));
+// Ventes : rang dans les plus commandés (sinon l'ordre de la carte).
+const rang = (n) => { const i = (donnees.top ?? []).indexOf(n); return i < 0 ? 99 : i; };
+const parVentes = (L) => L.slice().sort((x, y) => rang(x.n) - rang(y.n) || x.i - y.i);
+// « Populaire » : le plus commandé de chaque rubrique (pas un top général dominé par les chichas), jamais un supplément.
+let populaires = new Set();
+function preparerPopulaires() {
+  populaires = new Set();
+  const vues = new Set();
+  for (const n of donnees.top ?? []) { const a = articles.get(n); if (!a || estSupplement(a) || vues.has(a.cat)) continue; vues.add(a.cat); populaires.add(n); }
+}
+const populaire = (n) => populaires.has(n);
+// Lignes « à l'unité » possibles pour un élément de formule : chaque article seul, et chaque choix de ses groupes.
+function lignesUnite() {
+  const L = [];
+  for (const a of articles.values()) {
+    if (estFormule(a) || estSupplement(a)) continue;
+    L.push({ n: a.n, sel: {} });
+    for (const g of a.o) for (const c of donnees.options[g]?.choices ?? []) L.push({ n: a.n, sel: { [g]: c.n } });
+  }
+  return L;
+}
+// Prix le plus bas d'une ligne (choix faits + supplément le plus petit des autres groupes).
+const prixLigneMini = (l) => { const a = articles.get(l.n); return r2(a.o.reduce((s, g) => s + (l.sel[g] != null ? (donnees.options[g]?.choices.find((c) => c.n === l.sel[g])?.add ?? 0) : Math.min(...adds(g))), a.p)); };
+// Pour un élément de formule : son prix séparé le plus bas (ex. « soft » : le soft le moins cher de la carte ; null :
+// introuvable) et les genres d'articles qu'il couvre (plat, boisson…). Mêmes règles que correspond(), en un seul passage
+// (les noms des choix du groupe sont rangés dans un ensemble : la carte s'affiche sans attendre ce calcul).
+function analyserComp(c, L) {
+  let separe = null;
+  const genres = new Set();
+  const noter = (l) => { const x = prixLigneMini(l); if (separe == null || x < separe) separe = x; genres.add(genre(articles.get(l.n))); };
+  if (c.n) { if (articles.has(c.n)) noter({ n: c.n, sel: {} }); return { separe, genres }; }
+  const noms = new Set((donnees.options[c.g]?.choices ?? []).map((x) => norm(x.n)));
+  for (const l of L) {
+    const a = articles.get(l.n), v = Object.values(l.sel), b = estBoisson(a);
+    if (noms.has(norm(l.n)) || (v.length && noms.has(norm(l.n + ' ' + v.join(' ')))) || (v.length === 1 && b && noms.has(norm(v[0])))
+      || (!v.length && a.sub && !b && norm(a.sub).split(' ').some((w) => noms.has(w)))) noter(l);
+  }
+  return { separe, genres };
+}
+// Économie honnête d'une formule : la somme des éléments pris séparément au plus bas prix, contre son prix le plus bas.
+// Rien si un élément n'a pas de prix séparé ou si la formule ne coûte pas moins.
+function economie(F) {
+  const f = formules.find((x) => x.F.n === F.n);
+  if (!f || f.comps.some((c) => c.separe == null)) return null;
+  const separe = r2(f.comps.reduce((s, c) => s + c.separe, 0)), gain = r2(separe - prixMini(F));
+  return gain > 0 ? { separe, gain } : null;
+}
+// Ce que contient déjà le panier (une formule compte pour ses éléments : Menu Smash = plat + boisson).
+function contenuPanier() {
+  const g = { plat: false, dessert: false, boisson: false, chicha: false };
+  for (const l of panier) {
+    const a = articles.get(l.n);
+    if (!a) continue;
+    if (estFormule(a)) { const f = formules.find((x) => x.F.n === a.n); if (f) f.comps.forEach((c) => c.genres.forEach((x) => { if (x) g[x] = true; })); continue; }
+    if (estChicha(a)) g.chicha = true;
+    else if (estBoisson(a)) { if (!estCompris(a)) g.boisson = true; }
+    else if (genre(a)) g[genre(a)] = true;
+  }
+  return g;
+}
+// Compléments par règles, du plus utile au moins utile ; chacun avec sa raison affichée. Au plus « max » articles.
+function suggestionsArticles(max) {
+  const dans = new Set(panier.map((l) => l.n)), g = contenuPanier(), tous = [...articles.values()];
+  const ok = (a) => a && a.photo && !dans.has(a.n) && aProposer(a.n) && !(g.chicha && estCompris(a));
+  const regles = [];
+  if (g.chicha && !g.plat) regles.push(['Avec votre chicha', tous.filter(estPlat)]);
+  if (g.plat && !g.dessert) regles.push(['Pour finir', tous.filter(estDessert)]);
+  if ((g.chicha || g.plat) && !g.boisson) regles.push(['À boire', tous.filter((a) => estBoisson(a) && !estCompris(a))]);
+  const out = [];
+  for (const [raison, L] of regles) {
+    const a = parVentes(L).find((x) => ok(x) && !out.some((o) => o.a.n === x.n));
+    if (a) out.push({ a, raison });
+    if (out.length >= max) return out;
+  }
+  // Dernier recours : « Souvent pris avec », d'après les vraies additions (60 jours).
+  if (!out.length) {
+    const score = new Map();
+    panier.forEach((l) => (donnees.assoc?.[l.n] ?? []).forEach((b, i) => score.set(b, (score.get(b) || 0) + 10 - i)));
+    for (const n of [...score.keys()].sort((x, y) => score.get(y) - score.get(x))) {
+      if (out.length >= max) break;
+      if (ok(articles.get(n))) out.push({ a: articles.get(n), raison: 'Souvent pris avec' });
+    }
+  }
+  return out;
+}
+function tuile(a, petite, raison) {
   // v42 : photo s'il y en a une, sinon rien (plus de lettre à la place) ; photo introuvable : le cadre disparaît aussi.
-  return h('div', { class: `tuile${petite ? ' petite' : ''}${a.photo ? '' : ' sans-photo'}`, 'data-n': a.n, onclick: () => ouvrirArticle(a.n) },
-    a.photo ? h('div', { class: 'tuile-photo' }, h('img', { src: mini(a.photo), alt: '', loading: 'lazy', decoding: 'async', width: 168, height: 168, onerror: (e) => { e.target.closest('.tuile').classList.add('sans-photo'); e.target.parentNode.remove(); } })) : null,
+  const F = !petite && formules.find((f) => f.comps.some((c) => c.n === a.n) && economie(f.F));
+  return h('div', { class: `tuile${petite ? ' petite' : ' grande'}${a.photo ? '' : ' sans-photo'}`, 'data-n': a.n, onclick: () => ouvrirArticle(a.n) },
+    a.photo ? h('div', { class: 'tuile-photo' }, photo(petite ? mini(a.photo) : moyen(a.photo), petite ? 240 : 480)) : null,
+    raison ? h('div', { class: 'tuile-raison' }, raison) : null,
     h('div', { class: 'tuile-nom' }, a.n),
     a.photo || !a.sub ? null : h('div', { class: 'tuile-desc' }, a.sub),
+    F ? h('div', { class: 'tuile-menu' }, `En ${F.F.n} : ${prixAffiche(F.F)}`) : null,
     h('div', { class: 'tuile-bas' }, h('span', {}, prixAffiche(a)),
-      peutCommander() ? h('button', { class: 'ajouter mini-plus', type: 'button', 'aria-label': `Ajouter ${a.n}`, onclick: (e) => { e.stopPropagation(); ajoutRapide(a.n); if (estOuverte($('#feuille-panier'))) afficherPanier(); } }, '+') : null));
+      peutCommander() ? h('button', { class: 'ajouter mini-plus', type: 'button', 'aria-label': `Ajouter ${a.n}`, onclick: (e) => { e.stopPropagation(); if (petite) ajouterSuggestion(a.n); else ajoutRapide(a.n); } }, '+') : null));
 }
+// Vitrine « À manger » (v44) : en haut de la carte, les plats qui ont une photo, en grand, les plus commandés d'abord.
 function vitrine() {
-  const L = (donnees.top ?? []).map((n) => articles.get(n)).filter((a) => a && a.photo && !estSupplement(a) && !/chicha|t[eê]te/i.test(a.cat + ' ' + a.n)).slice(0, 6);
-  if (L.length < 3) return h('div', { hidden: true });
-  return h('section', { class: 'vitrine', 'aria-label': 'Les plus commandés' }, h('h2', {}, 'Les plus commandés'), h('div', { class: 'vitrine-liste' }, L.map((a) => tuile(a))));
+  const L = parVentes([...articles.values()].filter((a) => estPlat(a) && a.photo)).slice(0, 6);
+  if (L.length < 2) return h('div', { hidden: true });
+  const premier = donnees.carte.findIndex((c) => c.articles.some((x) => x.n === L[0].n));
+  return h('section', { class: 'vitrine', 'aria-label': 'À manger' },
+    h('div', { class: 'vitrine-tete' }, h('h2', {}, 'À manger'),
+      premier >= 0 ? h('a', { href: `#r${premier}`, class: 'voir-tout', onclick: (e) => { e.preventDefault(); allerA(`r${premier}`); } }, 'Tout voir') : null),
+    h('div', { class: 'vitrine-liste' }, L.map((a) => tuile(a))));
+}
+// Une suggestion touchée (« + ») : ajoutée comme un article de la carte, sans relance (une seule proposition à la fois).
+function ajouterSuggestion(n) {
+  const a = articles.get(n);
+  if (!peutCommander() || a.o.length) return ouvrirArticle(n);
+  if (ajouter(n, 1)) toast(`${a.n} ajouté`);
+  if (estOuverte($('#feuille-panier'))) afficherPanier();
+}
+const texteFormule = (e) => {
+  const gain = e.delta < 0 ? `et économisez ${euros(-e.delta)}` : e.delta === 0 ? 'au même prix' : `pour ${euros(e.delta)} de plus`;
+  return e.manque.length ? `${e.manque.join(' et ').replace(/^./, (c) => c.toUpperCase())} ${gain}` : `Vous avez déjà tout : économisez ${euros(-e.delta)}`;
+};
+function blocFormule(e) {
+  return h('div', { class: 'offre' },
+    h('div', {}, h('span', { class: 'surtitre' }, 'Formule'), h('h3', {}, `Passez en ${e.F.n}`), h('p', {}, texteFormule(e)), e.F.sub ? h('p', { class: 'offre-detail' }, e.F.sub) : null),
+    h('button', { class: 'btn btn--plein', type: 'button', onclick: () => { cacherRelance(); ouvrirArticle(e.F.n, { sel: e.sel, retirer: e.retirer }); } }, 'Choisir'));
 }
 function afficherSuggestions() {
   const z = $('#panier-suggestions');
   if (!z) return;
   if (!panier.length || !peutCommander()) { z.replaceChildren(); return; }
-  const F = suggestionsFormules(), C = suggestionsCompleter();
-  z.replaceChildren(
-    ...F.map((e) => {
-      const gain = e.delta < 0 ? `et économisez ${euros(-e.delta)}` : e.delta === 0 ? 'au même prix' : `pour ${euros(e.delta)} de plus`;
-      const texte = e.manque.length ? `${e.manque.join(' et ').replace(/^./, (c) => c.toUpperCase())} ${gain}` : `Vous avez déjà tout : économisez ${euros(-e.delta)}`;
-      return h('div', { class: 'offre' },
-        h('div', {}, h('span', { class: 'surtitre' }, 'Formule'), h('h3', {}, `Passez en ${e.F.n}`), h('p', {}, texte), e.F.sub ? h('p', { class: 'offre-detail' }, e.F.sub) : null),
-        h('button', { class: 'btn btn--plein', type: 'button', onclick: () => ouvrirArticle(e.F.n, { sel: e.sel, retirer: e.retirer }) }, 'Choisir'));
-    }),
-    C.length ? h('div', { class: 'completer' }, h('span', { class: 'surtitre' }, C.liees ? 'Souvent pris avec' : 'Les plus commandés'), h('div', { class: 'completer-liste' }, C.map((a) => tuile(a, true)))) : null);
+  const F = suggestionsFormules().slice(0, 1), C = suggestionsArticles(2 - F.length);
+  z.replaceChildren(...[ // replaceChildren écrirait « null » : les blocs absents sont retirés avant
+    ...F.map(blocFormule),
+    C.length ? h('div', { class: 'completer' }, h('span', { class: 'surtitre' }, C.length === 1 ? C[0].raison : 'À ajouter ?'), h('div', { class: 'completer-liste' }, C.map((x) => tuile(x.a, true, C.length > 1 ? x.raison : '')))) : null].filter(Boolean));
+}
+
+// ── Relance au moment de l'ajout (v44) ──────────────────────────────
+// Quand le client ajoute un article, une seule proposition s'affiche quelques secondes au-dessus du bouton panier :
+// la formule qui le contient (« Passez en Menu Smash : frites et soft pour 6 € de plus »), sinon un complément par
+// règle (« Pour finir : Crêpe Oreo »). Une fois par article et par visite ; rien n'est ajouté sans un toucher.
+const relancees = new Set();
+function cacherRelance() {
+  const r = $('#relance');
+  if (!r) return;
+  clearTimeout(cacherRelance.t);
+  r.classList.remove('visible');
+  document.body.classList.remove('avec-relance');
+}
+function relancer(n) {
+  if (!peutCommander() || relancees.has(n) || !$('#relance')) return false;
+  const a = articles.get(n);
+  if (!a || estSupplement(a)) return false;
+  const lien = (e) => e.retirer.some((c) => c.split('|')[0] === n);
+  const F = suggestionsFormules().find((e) => lien(e) && e.manque.length && e.delta > 0);
+  const C = F ? [] : suggestionsArticles(1);
+  if (!F && !C.length) return false;
+  relancees.add(n);
+  const r = $('#relance');
+  const fermer = h('button', { class: 'relance-fermer', type: 'button', 'aria-label': 'Non merci', onclick: cacherRelance }, '×');
+  if (F) {
+    r.replaceChildren(h('div', { class: 'relance-corps' }, h('span', { class: 'surtitre' }, `${a.n} ajouté`), h('b', {}, `Passez en ${F.F.n}`), h('span', {}, texteFormule(F))),
+      h('button', { class: 'btn btn--plein', type: 'button', onclick: () => { cacherRelance(); ouvrirArticle(F.F.n, { sel: F.sel, retirer: F.retirer }); } }, 'Choisir'), fermer);
+  } else {
+    const b = C[0].a;
+    r.replaceChildren(h('div', { class: 'relance-art', onclick: () => { cacherRelance(); ouvrirArticle(b.n); } },
+      b.photo ? h('span', { class: 'relance-photo' }, photo(mini(b.photo), 240)) : null,
+      h('div', { class: 'relance-corps' }, h('span', { class: 'surtitre' }, `${a.n} ajouté · ${C[0].raison}`), h('b', {}, b.n), h('span', { class: 'relance-prix' }, prixAffiche(b)))),
+      h('button', { class: 'ajouter mini-plus', type: 'button', 'aria-label': `Ajouter ${b.n}`, onclick: () => { cacherRelance(); ajouterSuggestion(b.n); } }, '+'), fermer);
+  }
+  r.classList.remove('visible'); void r.offsetWidth; r.classList.add('visible');
+  document.body.classList.add('avec-relance');
+  clearTimeout(cacherRelance.t);
+  cacherRelance.t = setTimeout(cacherRelance, 9000);
+  return true;
 }
 
 // ── Panier ──────────────────────────────────────────────────────────
@@ -500,7 +712,7 @@ function rebond(n) {
 function ajoutRapide(n) {
   const a = articles.get(n);
   if (!peutCommander() || a.o.length) return ouvrirArticle(n);
-  if (ajouter(n, 1)) toast(`${a.n} ajouté`);
+  if (ajouter(n, 1) && !relancer(n)) toast(`${a.n} ajouté`);
 }
 
 function afficherBarre(secoue = false) {
@@ -522,10 +734,27 @@ function ouvrirArticle(n, opts = {}) {
   articleOuvert = { a, q: 1, retirer: opts.retirer || null };
   const img = $('#art-photo');
   img.hidden = !a.photo;
-  if (a.photo) { img.onerror = () => { if (!img.src.endsWith('.jpg')) img.src = grandeJpg(a.photo); else img.hidden = true; }; img.src = a.photo; }
-  $('#art-nom').textContent = `${a.n} · ${prixAffiche(a)}`;
+  // v44 : la photo moyenne (déjà vue dans la carte, donc en cache) s'affiche tout de suite, la grande la remplace une fois arrivée.
+  if (a.photo) {
+    img.onerror = () => { if (img.src.indexOf('/moyen/') < 0 && !img.src.endsWith('.jpg')) img.src = moyen(a.photo); else img.hidden = true; };
+    img.src = moyen(a.photo);
+    const grande = new Image(), voulue = a.photo;
+    grande.onload = () => { if (articleOuvert && articleOuvert.a.photo === voulue) img.src = grande.src; };
+    grande.onerror = () => { if (!grande.src.endsWith('.jpg')) grande.src = grandeJpg(voulue); };
+    grande.src = voulue;
+  }
+  $('#art-nom').replaceChildren(a.n, h('span', { class: 'prix-titre' }, prixAffiche(a)));
   $('#art-desc').textContent = a.sub ?? '';
   const peut = peutCommander();
+  // v44 : l'article existe aussi en formule moins chère que ses éléments séparés : une seule proposition, avec l'économie.
+  const fo = peut && !estFormule(a) && !opts.retirer ? formules.filter((f) => f.comps.some((c) => c.n === a.n) && economie(f.F)).sort((x, y) => prixMini(x.F) - prixMini(y.F))[0] : null;
+  $('#art-offre').hidden = !fo;
+  if (fo) {
+    const eco = economie(fo.F);
+    $('#art-offre').replaceChildren(h('div', {}, h('span', { class: 'surtitre' }, 'Aussi en formule'), h('b', {}, `${fo.F.n} · ${prixAffiche(fo.F)}`),
+      h('p', {}, `${fo.F.sub} : ${euros(eco.gain)} de moins qu’à l’unité`)),
+      h('button', { class: 'btn', type: 'button', onclick: () => ouvrirArticle(fo.F.n) }, 'Voir'));
+  }
   $('#art-groupes').replaceChildren(...a.o.filter((g) => donnees.options[g]).map((g, i) => {
     const grp = donnees.options[g];
     const seul = grp.choices.length === 1;
@@ -533,7 +762,7 @@ function ouvrirArticle(n, opts = {}) {
       h('legend', { class: 'surtitre' }, estMixte(g) ? `${grp.label} · facultatif` : grp.label),
       h('div', { class: 'puces' }, grp.choices.map((c) => h('label', {},
         h('input', { type: 'radio', name: `g${i}`, value: c.n, 'data-g': g, checked: seul || (opts.sel && opts.sel[g] === c.n) || (estMixte(g) && !(opts.sel && opts.sel[g]) && c.n === NON), disabled: !peut }),
-        h('span', {}, c.add ? `${c.n} +${euros(c.add)}` : c.n)))));
+        h('span', {}, c.add ? [`${c.n} `, h('b', { class: 'prix-plus' }, `+${euros(c.add)}`)] : c.n)))));
   }));
   majMixte();
   $('#art-qte').textContent = '1';
@@ -579,7 +808,7 @@ $('#art-ajouter').onclick = () => {
   if (ajouter(a.n, q, sel)) {
     if (retirer) { retirerLignes(retirer); }
     fermerFeuille($('#feuille-article'));
-    toast(retirer ? `Passé en ${a.n}` : `${q} × ${a.n} ajouté${q > 1 ? 's' : ''}`);
+    if (retirer || estOuverte($('#feuille-panier')) || !relancer(a.n)) toast(retirer ? `Passé en ${a.n}` : `${q} × ${a.n} ajouté${q > 1 ? 's' : ''}`);
     if (retirer && estOuverte($('#feuille-panier'))) afficherPanier();
   }
 };
@@ -608,7 +837,7 @@ function changerQte(i, d) {
   if (!panier.length) return fermerFeuille($('#feuille-panier'));
   afficherPanier();
 }
-$('#ouvrir-panier').onclick = () => { if (envoiEnCours) return toast('Envoi en cours…'); afficherPanier(); ouvrirFeuille($('#feuille-panier')); prechauffer(); };
+$('#ouvrir-panier').onclick = () => { if (envoiEnCours) return toast('Envoi en cours…'); cacherRelance(); afficherPanier(); ouvrirFeuille($('#feuille-panier')); prechauffer(); };
 // En intérieur, le GPS met jusqu'à 10 s. Déjà autorisé : on le lance dès l'ouverture du panier, l'envoi reprend la
 // position obtenue (gardée 2 min par le téléphone) au lieu d'attendre. Jamais de demande d'autorisation ici.
 async function prechauffer() { if (peutCommander() && (await dejaAutorise())) position(); }
@@ -792,7 +1021,7 @@ function afficherSuivi(commandes, neuve) {
     return h('article', { class: `suivi-carte${c.id === neuve ? ' neuve' : ''}${entre ? ' entre' : ''}`, id: `suivi-${c.id}` },
       h('header', {}, h('h3', {}, `Commande n° ${c.numero} · ${heure(c.creeLe)}`), h('span', { class: `pastille pastille--${c.statut}` }, TEXTES[c.statut][0])),
       h('p', {}, longue ? 'Toujours en attente ? Faites signe à un serveur.' : TEXTES[c.statut][1]),
-      h('p', {}, c.lignes.map((l) => `${l.q} × ${l.n}${l.d?.length ? ` (${l.d.join(', ')})` : ''}`).join(', ') + ` · ${euros(c.total)}`),
+      h('p', {}, c.lignes.map((l) => `${l.q} × ${l.n}${l.d?.length ? ` (${l.d.join(', ')})` : ''}`).join(', ') + ' · ', h('b', { class: 'prix-suivi' }, euros(c.total))),
       encore ? h('button', { class: 'btn recommander', type: 'button', onclick: () => recommander(c) }, 'Recommander la même chose') : null);
   }));
   afficherPastille();
@@ -833,3 +1062,13 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { su
 
 chargerCarte();
 suivre();
+
+// v44 · Service worker (sw.js, fabriqué par outils/construire-site.mjs) : page, script, style, police et photos gardés
+// sur le téléphone, version par version ; un client qui revient ne retélécharge rien. Jamais les appels à Google.
+// Sans service worker (vieux téléphones, navigation privée) : rien ne change.
+try {
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+    const inscrire = () => navigator.serviceWorker.register('sw.js').catch(() => {});
+    if (document.readyState === 'complete') inscrire(); else addEventListener('load', inscrire);
+  }
+} catch {}

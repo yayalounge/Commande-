@@ -3,7 +3,7 @@
    sur les vieux téléphones. Fonds presque opaques à la place, même rendu sur fond noir. */
 .entete {
   position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 1rem;
-  padding: calc(0.8rem + env(safe-area-inset-top)) var(--marge) 0.8rem; background: rgb(5 5 5 / 0.97);
+  padding: calc(0.8rem + env(safe-area-inset-top)) var(--marge) 0.8rem; background: rgb(5 5 5);
   border-bottom: 1px solid var(--trait);
 }
 .entete img { width: 5.2rem; height: auto; }
@@ -24,7 +24,7 @@
 
 .rubriques {
   position: sticky; scroll-padding-inline: var(--marge); top: var(--haut-entete, 4.6rem); z-index: 15; display: flex; gap: 0.5rem; overflow-x: auto; scrollbar-width: none;
-  padding: 0.75rem var(--marge); background: rgb(5 5 5 / 0.97); -webkit-overflow-scrolling: touch;
+  padding: 0.75rem var(--marge); background: rgb(5 5 5); -webkit-overflow-scrolling: touch;
   border-bottom: 1px solid var(--trait); scroll-snap-type: x proximity;
 }
 .rubriques::-webkit-scrollbar { display: none; }
@@ -265,3 +265,111 @@ body.fige .toast.visible { transform: translate(-50%, 0); }
 /* Bouton panier : le total bien lisible. */
 .barre .btn { font-size: 0.82rem; box-shadow: 0 -0.4rem 1.6rem rgb(0 0 0 / 0.55); }
 .barre #total-barre { font-size: 1.02rem; font-weight: 650; letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
+
+/* ── v43 · Les prix se lisent d'un coup d'œil : plus gros, en gras, blanc plein, chiffres alignés. ──
+   Même format partout (« 10 € »). Rien ne change d'autre : tailles en rem, retours à la ligne autorisés pour les petits écrans. */
+.produit .prix { font-size: 1.15rem; font-weight: 700; color: var(--blanc); letter-spacing: 0; margin-top: 0.35rem; }
+.tuile-bas { font-size: 1.05rem; font-weight: 700; letter-spacing: 0; }
+.tuile.petite .tuile-bas { font-size: 0.98rem; }
+.feuille h2 .prix-titre { display: block; margin-top: 0.3rem; font-size: 1.3rem; font-weight: 700; font-stretch: 100%; font-variant-numeric: tabular-nums; }
+.puces .prix-plus { font-weight: 700; font-variant-numeric: tabular-nums; }
+.puces input:checked + span .prix-plus { color: var(--noir); }
+.ligne-panier .montant { font-size: 1.05rem; font-weight: 700; color: var(--blanc); margin-top: 0.15rem; }
+.total { align-items: baseline; font-size: 1.15rem; }
+.total b { font-size: 1.5rem; font-weight: 700; color: var(--blanc); }
+.suivi-carte .prix-suivi { color: var(--blanc); font-weight: 700; font-size: 1rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.barre #total-barre { font-size: 1.15rem; font-weight: 700; }
+@media (max-width: 400px) { .produit .prix { font-size: 1.1rem; } .total b { font-size: 1.35rem; } }
+
+/* ── v44 · Refonte « donner faim » : vitrine « À manger », galeries de cartes, formules et leur économie, relance ──
+   Même charte noir et blanc. Les cadres photo tiennent leur proportion sans aspect-ratio (iPhone < iOS 15) ; espacements
+   des nouveaux blocs en marges ou en grille (le gap des flex n'existe pas avant iOS 14.5). */
+.feuille .photo { height: auto; }
+@supports not (aspect-ratio: 1 / 1) { .feuille .photo { height: 62.5vw; max-height: 21rem; } .tuile-photo { height: 9.2rem; } }
+
+/* Vitrine « À manger » : grandes cartes qui défilent, la suivante dépasse pour inviter à glisser. */
+.vitrine { padding-top: 1.4rem; }
+.vitrine-tete { display: flex; align-items: baseline; justify-content: space-between; padding-bottom: 0.8rem; }
+.vitrine-tete h2 { font-size: 1.05rem; font-weight: 500; font-stretch: 112%; letter-spacing: 0.16em; text-transform: uppercase; color: var(--blanc); }
+.voir-tout { font-size: 0.78rem; color: var(--texte); text-decoration: none; border-bottom: 1px solid var(--trait-fort); padding-bottom: 0.1rem; }
+.vitrine-liste { gap: 0; }
+.vitrine-liste > .tuile + .tuile, .completer-liste > .tuile + .tuile { margin-left: 0.75rem; }
+.tuile.grande { width: 15rem; max-width: 78vw; border-radius: 18px; }
+.tuile.grande .tuile-photo { position: relative; height: auto; aspect-ratio: auto; padding-top: 75%; }
+.tuile.grande .tuile-photo img { position: absolute; top: 0; left: 0; }
+.tuile.grande .tuile-nom { font-size: 1.08rem; min-height: 0; padding: 0.75rem 0.9rem 0; }
+.tuile.grande .tuile-bas { padding: 0.5rem 0.6rem 0.7rem 0.9rem; font-size: 1.15rem; }
+.tuile.grande .mini-plus { width: 2.6rem; height: 2.6rem; font-size: 1.4rem; border-color: var(--blanc); }
+.tuile-menu { padding: 0.25rem 0.9rem 0; font-size: 0.78rem; color: var(--texte); }
+.tuile-raison { padding: 0.55rem 0.75rem 0; font-size: 0.62rem; font-weight: 500; letter-spacing: 0.18em; text-transform: uppercase; color: var(--discret); }
+.tuile-raison + .tuile-nom { padding-top: 0.15rem; }
+.completer-liste { gap: 0; }
+
+/* Galerie (rubriques riches en photos : plats, desserts, mocktails…) : 2 cartes par ligne (3 sur tablette). */
+.galerie { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-gap: 1rem 0.75rem; gap: 1rem 0.75rem; padding-top: 1rem; }
+@media (min-width: 600px) { .galerie { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.produit.carte-photo {
+  display: flex; flex-direction: column; align-items: stretch; padding: 0; border: 1px solid var(--trait); border-radius: 16px;
+  background: var(--fond-2); overflow: hidden; min-width: 0;
+}
+.produit.carte-photo.sans-photo { padding: 0; }
+.carte-photo .cadre { position: relative; padding-top: 80%; background: var(--fond-3); overflow: hidden; }
+.carte-photo .cadre img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; transition: transform 0.4s var(--ease); }
+.carte-photo:active .cadre img { transform: scale(1.04); }
+.carte-photo .infos { padding: 0.7rem 0.8rem 0; flex: 1 1 auto; }
+.carte-photo h3 { font-size: 1rem; line-height: 1.25; }
+.carte-photo h3 .populaire { margin: 0.3rem 0 0; display: table; }
+.carte-photo .infos p { font-size: 0.78rem; }
+.carte-photo .bas { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 0.45rem 0.5rem 0.6rem 0.8rem; }
+.carte-photo .bas .prix { margin: 0 0.4rem 0 0; font-size: 1.1rem; }
+.carte-photo .pas { margin-left: auto; }
+.carte-photo .ajouter, .carte-photo .moins { width: 2.5rem; height: 2.5rem; }
+.carte-photo.ajoute { animation: eclaire 0.7s ease-out; }
+
+/* Prix : formule avec prix séparé barré et économie ; « boisson comprise » dans la ligne du prix. */
+.prix .prix-separe { font-size: 0.85rem; font-weight: 400; color: var(--discret); text-decoration: line-through; }
+.prix .eco { display: inline-block; vertical-align: 0.1em; padding: 0.1rem 0.45rem; border-radius: 999px; background: var(--blanc); color: var(--noir); font-size: 0.72rem; font-weight: 700; }
+.prix .prix-note { font-size: 0.8rem; font-weight: 400; color: var(--texte); }
+.formule-photos { display: flex; margin-top: 0.55rem; }
+.formule-photos span { width: 2.6rem; height: 2.6rem; border-radius: 50%; overflow: hidden; border: 2px solid var(--fond-2); background: var(--fond-3); }
+.formule-photos span + span { margin-left: -0.6rem; }
+.formule-photos img { width: 100%; height: 100%; object-fit: cover; }
+
+/* Feuille d'un article : la formule qui le contient, avec l'économie. */
+.fiche-offre { display: flex; align-items: center; justify-content: space-between; margin-top: 1rem; padding: 0.8rem 0.8rem 0.8rem 1rem; border: 1px solid var(--trait-fort); border-radius: 14px; background: rgb(242 241 238 / 0.04); }
+.fiche-offre > div { min-width: 0; margin-right: 0.8rem; }
+.fiche-offre b { display: block; font-weight: 600; margin-top: 0.1rem; }
+.fiche-offre p { font-size: 0.8rem; color: var(--texte); margin-top: 0.1rem; }
+.fiche-offre .btn { min-height: 2.6rem; padding: 0 1rem; font-size: 0.7rem; flex: none; }
+
+/* Panier : rappel fidélité, discret. */
+
+/* Relance au moment de l'ajout : une carte au-dessus du bouton panier, quelques secondes. */
+.relance {
+  position: fixed; left: 0; right: 0; margin: 0 auto; width: calc(100% - 2 * var(--marge)); max-width: 32rem; z-index: 31;
+  bottom: calc(5.5rem + env(safe-area-inset-bottom)); display: flex; align-items: center; padding: 0.65rem 0.4rem 0.65rem 0.8rem;
+  border: 1px solid var(--trait-fort); border-radius: 18px; background: rgb(23 23 22 / 0.98); box-shadow: 0 0.6rem 2rem rgb(0 0 0 / 0.6);
+  opacity: 0; transform: translateY(0.8rem); pointer-events: none; transition: opacity 0.25s, transform 0.35s var(--ease);
+}
+.relance.visible { opacity: 1; transform: none; pointer-events: auto; }
+.relance:empty { display: none; }
+.relance > * + * { margin-left: 0.5rem; }
+.relance-corps { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; font-size: 0.85rem; line-height: 1.3; color: var(--texte); }
+.relance-corps .surtitre { font-size: 0.6rem; letter-spacing: 0.16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.relance-corps b { color: var(--blanc); font-weight: 600; font-size: 0.95rem; }
+.relance-prix { color: var(--blanc); font-weight: 700; }
+.relance .btn { flex: none; min-height: 2.6rem; padding: 0 0.95rem; font-size: 0.68rem; }
+.relance-art { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; cursor: pointer; }
+.relance-photo { flex: none; width: 3.2rem; height: 3.2rem; border-radius: 10px; overflow: hidden; margin-right: 0.7rem; background: var(--fond-3); }
+.relance-photo img { width: 100%; height: 100%; object-fit: cover; }
+.relance .mini-plus { flex: none; border-color: var(--blanc); }
+.relance-fermer { flex: none; width: 2.2rem; height: 2.4rem; border: 0; background: none; color: var(--discret); font-size: 1.4rem; line-height: 1; }
+body.avec-relance .pastille-suivi { opacity: 0; pointer-events: none; }
+body.avec-relance .toast { bottom: calc(11rem + env(safe-area-inset-bottom)); }
+@media (max-width: 380px) {
+  .relance { padding-left: 0.7rem; }
+  .relance .btn { padding: 0 0.7rem; font-size: 0.62rem; letter-spacing: 0.1em; }
+  .relance-corps { font-size: 0.8rem; }
+  .relance-corps b { font-size: 0.88rem; }
+  .relance-photo { width: 2.8rem; height: 2.8rem; margin-right: 0.55rem; }
+}

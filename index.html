@@ -8,20 +8,21 @@
 <title>Commander · Yäya Lounge</title>
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self' https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'; object-src 'none'">
-<!-- v42 : depart.js charge aussi assets/carte.json (carte figée, même site : connect-src 'self') au premier scan.
+<!-- v44 : police allégée (39 Ko au lieu de 90), service worker (sw.js) pour les retours, photos 240 / 480 px.
+     v42 : depart.js charge aussi assets/carte.json (carte figée, même site : connect-src 'self') au premier scan.
      v41 : depart.js lance l'appel « carte » dès le <head> ; la police (90 Ko) n'est plus préchargée (font-display: swap). v3 : connexion à Google ouverte dès le chargement (la carte arrive plus vite) ; un seul CSS et un seul JS,
      fabriqués par outils/construire-site.mjs, lisibles par les vieux téléphones. -->
 <!-- Adresse de l’appli YÄYA du gérant (Apps Script, doPost). Elle ne donne accès à rien sans sa clé : seules la carte, la commande et le suivi passent. -->
 <meta name="yaya-api" content="https://script.google.com/macros/s/AKfycbzZaYllsA9jTa1GpMvdKFK1MX_KyLH4fV7vkuxDD_SAQ2sfzqd9R-oJkt9b5yhAe61j1g/exec">
 <link rel="preconnect" href="https://script.google.com">
 <link rel="preconnect" href="https://script.googleusercontent.com">
-<link rel="preload" href="assets/app.css" as="style">
-<link rel="preload" href="assets/app.js" as="script">
+<link rel="preload" href="assets/app.css?v=c7346ccf6c60" as="style">
+<link rel="preload" href="assets/app.js?v=c7346ccf6c60" as="script">
 <!-- v42 : depart.js avant la feuille de style (un script attend le CSS demandé avant lui) ; CSS et JS préchargés en parallèle. -->
 <script src="assets/depart.js"></script>
-<link rel="stylesheet" href="assets/app.css">
+<link rel="stylesheet" href="assets/app.css?v=c7346ccf6c60">
 <link rel="icon" href="assets/logo.svg">
-<script src="assets/app.js" defer></script>
+<script src="assets/app.js?v=c7346ccf6c60" defer></script>
 </head>
 <body>
 <header class="entete" id="entete">
@@ -40,6 +41,7 @@
 </footer>
 
 <button class="pastille-suivi" id="pastille" type="button" hidden></button>
+<div class="relance" id="relance" role="status" aria-live="polite"></div>
 <div class="barre" id="barre">
   <button class="btn btn--plein" id="ouvrir-panier" type="button"><span><span class="compte" id="compte">0</span>&nbsp; Mon panier</span><span id="total-barre"></span></button>
 </div>
@@ -50,6 +52,7 @@
     <img class="photo" id="art-photo" alt="" hidden>
     <h2 id="art-nom"></h2>
     <p class="desc" id="art-desc"></p>
+    <div class="fiche-offre" id="art-offre" hidden></div>
     <div id="art-groupes"></div>
     <div class="ligne-quantite">
       <span class="surtitre">Quantité</span>

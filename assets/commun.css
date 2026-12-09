@@ -1,9 +1,11 @@
-/* Yäya · commande à table. Noir et blanc, une seule police (Archivo), comme yaya-lounge.fr. */
+/* Yäya · commande à table. Noir et blanc, une seule police (Archivo), comme yaya-lounge.fr.
+   v44 : archivo.woff2 allégée (90 → 39 Ko) : graisses 300 à 700, largeur 100 à 125 %, caractères du français (€, « », œ…).
+   Refaite avec fontTools : varLib.instancer (wght=300:700 wdth=100:125) puis pyftsubset --no-hinting --desubroutinize. */
 @font-face {
   font-family: 'Archivo';
   src: url(archivo.woff2) format('woff2');
-  font-weight: 100 900;
-  font-stretch: 62% 125%;
+  font-weight: 300 700;
+  font-stretch: 100% 125%;
   font-display: swap;
 }
 :root {
