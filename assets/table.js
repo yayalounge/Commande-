@@ -766,7 +766,8 @@ function ouvrirArticle(n, opts = {}) {
   }));
   majMixte();
   $('#art-qte').textContent = '1';
-  $('#art-erreur').textContent = '';
+  // v44.1 : sans soirée ouverte (ou QR en pause, ou sans table), on le dit au lieu de ne montrer que « Fermer ».
+  $('#art-erreur').textContent = peut ? '' : !donnees?.table ? 'Pour commander, scannez le QR code de votre table.' : donnees.etat.pause ? 'Commandes par QR en pause : commandez au comptoir.' : 'Les commandes ouvrent avec la soirée, à partir de 17 h.';
   $('#art-ajouter').hidden = !peut;
   $('#form-article').querySelector('.ligne-quantite').hidden = !peut;
   majPrixFeuille();
