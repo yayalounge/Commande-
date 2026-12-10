@@ -116,6 +116,14 @@ function toast(texte, duree = 2000) {
 // Goût mixte (v41) : un groupe « gout2… » est le 2e goût (facultatif, « Non » par défaut) du groupe « gout ».
 const NON = 'Non';
 const estMixte = (g) => /^gout2/.test(g);
+// Boisson comprise de la chicha (v44) : facultative. Un choix « Sans boisson » (en dernier, jamais coché d'office : le client
+// choisit sa boisson ou « Sans boisson ») est ajouté côté page ; il n'est jamais envoyé : la ligne part sans ce groupe.
+// Même règle que le serveur (optOf, Logique.gs) : un groupe dont l'identifiant commence par « boisson ».
+const SANS = 'Sans boisson';
+const estBoissonFacultative = (g) => /^boisson/.test(String(g)) && !!donnees.options[g];
+// Un choix coché dans ce groupe, « Sans boisson » compris.
+const coche = (g) => [...$('#art-groupes').querySelectorAll('input')].some((i) => i.checked && i.dataset.g === g);
+const estFacultatif = (g, a) => estMixte(g) || estBoissonFacultative(g, a);
 // Détail lisible d'une ligne, comme le ticket de l'appli : « Love 66 + Pomme · Coca » (« Non » n'est pas écrit).
 function detailLigne(l) {
   const a = articles.get(l.n), d = [], at = {};
@@ -125,6 +133,8 @@ function detailLigne(l) {
     if (estMixte(g)) { if (v === NON) continue; if (at.gout != null) { d[at.gout] += ' + ' + v; continue; } }
     at[g] = d.length; d.push(v);
   }
+  // v44 · chicha sans sa boisson comprise : écrit, pour que le client le voie avant d'envoyer.
+  if (a && a.o.some((g) => estBoissonFacultative(g, a) && !l.sel?.[g])) d.push('sans boisson');
   return d.join(' · ');
 }
 // Prix d'un article avec ses choix (même calcul que priceLine de l'appli : prix + suppléments).
@@ -154,7 +164,7 @@ const nomIndisponible = (l) => {
 const ligneValide = (l) => {
   const a = articles.get(l.n);
   // Goût mixte : une ligne gardée d'avant (sans 2e goût) reste valable, « Non » par défaut comme côté serveur.
-  return a && l.q >= 1 && a.o.every((g) => (estMixte(g) && l.sel?.[g] == null) || donnees.options[g]?.choices.some((c) => c.n === l.sel?.[g])) && Object.keys(l.sel || {}).every((g) => a.o.includes(g));
+  return a && l.q >= 1 && a.o.every((g) => (estFacultatif(g, a) && l.sel?.[g] == null) || donnees.options[g]?.choices.some((c) => c.n === l.sel?.[g])) && Object.keys(l.sel || {}).every((g) => a.o.includes(g));
 };
 
 // ── Carte ───────────────────────────────────────────────────────────
@@ -381,9 +391,10 @@ function observerRubriques() {
 // d'article écrit en dur. Une formule est lue dans sa description (« Yäya Smash, frites, soft ») : chaque élément est soit
 // un article de la carte, soit un groupe de choix de la formule (Soft, Dessert, Mocktail, Pâtes). L'appli du gérant
 // recalcule tout à l'envoi.
-// Règles (v44) : jamais de supplément seul ; jamais une boisson déjà comprise dans la chicha quand il y a une chicha ;
-// photo ou rien ; 2 suggestions au plus par écran (panier : 1 formule + 1 article, ou 2 articles) ; rien n'est ajouté
-// sans un toucher du client ; une seule relance par article, au moment où il l'ajoute.
+// Règles (v44) : moins mais mieux. Jamais de supplément seul ; une chicha ne déclenche aucune suggestion (93 % des tables
+// ne prennent que la chicha et sa boisson : pas de plat ni de mojito) ; un accompagnement (frites) n'appelle pas de dessert
+// et n'est pas « en menu » ; un seul complément à la fois : une formule, sinon un dessert après un vrai plat ;
+// photo ou rien ; rien n'est ajouté sans un toucher du client ; une seule relance par article, au moment où il l'ajoute.
 // Mémorisé (v44) : les calculs de formules comparent des centaines de noms, à chaque affichage de la carte.
 const normMemo = new Map();
 const norm = (x) => { const k = String(x || ''); let v = normMemo.get(k); if (v == null) { v = normBrut(k); normMemo.set(k, v); } return v; };
@@ -395,6 +406,10 @@ const estBoisson = (a) => /boisson|soft|mocktail|smoothie|jus/i.test(a.cat || ''
 const estSupplement = (a) => !!a && (/suppl[eé]ment|\bsuppl\b|\bextra\b|\ben plus\b/i.test(a.n + ' ' + (a.cat || '')) || (/chicha/i.test(a.cat || '') && /^t[eê]te\b/i.test(a.n)));
 const aProposer = (n) => articles.has(n) && !estFormule(articles.get(n)) && !estSupplement(articles.get(n));
 let formules = [];
+let cotes = new Set();
+const estCote = (a) => !!a && [...cotes].some((c) => (' ' + norm(a.n) + ' ').includes(' ' + c + ' '));
+// Un article est le « principal » d'une formule s'il en est le premier élément (Yäya Smash : oui ; Frites : non).
+const principalDe = (a) => formules.filter((f) => f.comps[0].n === a.n);
 function preparerFormules() {
   formules = [];
   for (const F of articles.values()) {
@@ -404,6 +419,10 @@ function preparerFormules() {
     if (comps.length === morceaux.length && comps.length >= 2) formules.push({ F, comps });
   }
   preparerCompris();
+  // Accompagnements : les éléments d'une formule qui ne sont pas le premier (« Yäya Smash, frites, soft » : frites), et les
+  // articles de même nom (« Grandes frites »). Lus dans la carte, jamais écrits en dur.
+  cotes = new Set();
+  for (const { comps } of formules) comps.slice(1).forEach((c) => { if (c.n) cotes.add(norm(c.n)); });
   const L = lignesUnite();
   for (const f of formules) for (const c of f.comps) Object.assign(c, analyserComp(c, L));
   preparerPopulaires();
@@ -451,7 +470,9 @@ function suggestionsFormules() {
     // Il faut un élément « fort » (plat, dessert, mocktail…) : un soft seul ne propose pas une formule.
     const fort = lien.some((x, k) => x && !(comps[k].g && /soft|boisson/i.test(comps[k].g + ' ' + donnees.options[comps[k].g].label)));
     if (!n || !fort || !(lien[0] || n >= comps.length - 1)) return null;
-    const delta = r2(prixMini(F) - lien.reduce((s, x) => s + (x ? unites[x.i].prix : 0), 0));
+    // Écart juste : le prix de la formule avec les choix déjà faits (Pasta Salmon + 1 € → Duo Pasta : 12 €, soit +3 €), pas son prix mini.
+    const selF = Object.assign({}, ...lien.filter(Boolean).map((x) => x.sel));
+    const delta = r2(prixLigneMini({ n: F.n, sel: selF }) - lien.reduce((s, x) => s + (x ? unites[x.i].prix : 0), 0));
     if (n === comps.length && delta >= 0) return null; // déjà tout, et la formule ne coûte pas moins : rien à gagner
     return { F, comps, lien, n, complet: n === comps.length, delta };
   }).filter(Boolean).sort((x, y) => (y.complet - x.complet) || (y.n - x.n) || (x.delta - y.delta));
@@ -467,15 +488,19 @@ function suggestionsFormules() {
       // La suivante contient tous les éléments de celle-ci (mêmes articles, mêmes groupes de choix), plus d'autres.
       if (F.n === F1.n || comps.length <= f1.comps.length || !f1.comps.every((c) => comps.some((d) => meme(c, d)))) continue;
       const sel = { ...u.l.sel };
-      const delta = r2(prixLigne({ n: F.n, sel }) - u.prix);
+      const delta = r2(prixLigneMini({ n: F.n, sel }) - u.prix);
       if (delta <= 0) continue;
       const manque = comps.filter((c) => !f1.comps.some((d) => meme(c, d))).map((c) => c.t.toLowerCase());
       essais.push({ F, comps, lien: [{ i, sel }], n: 1, complet: false, delta, manque, echelle: true });
     }
   });
+  const avecChicha = contenuPanier().chicha;
+  const estSoftG = (c) => c.g && /soft|boisson/i.test(c.g + ' ' + (donnees.options[c.g]?.label || ''));
   for (const e of essais) {
     const idx = e.lien.filter(Boolean).map((x) => x.i);
     if (idx.some((i) => prises.has(i))) continue;
+    // v44 · avec une chicha (boisson comprise), jamais « + soft pour 3 € » : seulement une formule qui ajoute un vrai élément.
+    if (avecChicha && !e.echelle) { const m = e.comps.filter((_, k) => !e.lien[k]); if (m.length && m.every(estSoftG)) continue; }
     idx.forEach((i) => prises.add(i));
     e.retirer = idx.map((i) => unites[i].cle);
     e.sel = Object.assign({}, ...e.lien.filter(Boolean).map((x) => x.sel));
@@ -508,14 +533,15 @@ function preparerCompris() {
 }
 const estCompris = (a) => compris.has(norm(a.n)) || (a.o.length > 0 && (donnees.options[a.o[0]]?.choices ?? []).length > 0 && donnees.options[a.o[0]].choices.every((c) => compris.has(norm(c.n))));
 // Ventes : rang dans les plus commandés (sinon l'ordre de la carte).
-const rang = (n) => { const i = (donnees.top ?? []).indexOf(n); return i < 0 ? 99 : i; };
+// Hors des plus commandés, un article qui a déjà des ventes (présent dans « souvent pris avec ») passe avant ceux sans vente.
+const rang = (n) => { const i = (donnees.top ?? []).indexOf(n); return i >= 0 ? i : (donnees.assoc && n in donnees.assoc ? 20 : 99); };
 const parVentes = (L) => L.slice().sort((x, y) => rang(x.n) - rang(y.n) || x.i - y.i);
 // « Populaire » : le plus commandé de chaque rubrique (pas un top général dominé par les chichas), jamais un supplément.
 let populaires = new Set();
 function preparerPopulaires() {
   populaires = new Set();
   const vues = new Set();
-  for (const n of donnees.top ?? []) { const a = articles.get(n); if (!a || estSupplement(a) || vues.has(a.cat)) continue; vues.add(a.cat); populaires.add(n); }
+  for (const n of donnees.top ?? []) { const a = articles.get(n); if (!a || estSupplement(a) || estCompris(a) || vues.has(a.cat)) continue; vues.add(a.cat); populaires.add(n); }
 }
 const populaire = (n) => populaires.has(n);
 // Lignes « à l'unité » possibles pour un élément de formule : chaque article seul, et chaque choix de ses groupes.
@@ -563,38 +589,28 @@ function contenuPanier() {
     if (estFormule(a)) { const f = formules.find((x) => x.F.n === a.n); if (f) f.comps.forEach((c) => c.genres.forEach((x) => { if (x) g[x] = true; })); continue; }
     if (estChicha(a)) g.chicha = true;
     else if (estBoisson(a)) { if (!estCompris(a)) g.boisson = true; }
-    else if (genre(a)) g[genre(a)] = true;
+    else if (genre(a) && !estCote(a)) g[genre(a)] = true;
   }
   return g;
 }
-// Compléments par règles, du plus utile au moins utile ; chacun avec sa raison affichée. Au plus « max » articles.
+// Complément par règles. Une chicha n'en déclenche aucun à elle seule (aucune règle ne la vise) ; un vrai plat (pas des frites) sans dessert propose un dessert.
+// Chacun avec sa raison affichée. Au plus « max » articles.
 function suggestionsArticles(max) {
   const dans = new Set(panier.map((l) => l.n)), g = contenuPanier(), tous = [...articles.values()];
-  const ok = (a) => a && a.photo && !dans.has(a.n) && aProposer(a.n) && !(g.chicha && estCompris(a));
+  const ok = (a) => a && a.photo && !dans.has(a.n) && aProposer(a.n);
   const regles = [];
-  if (g.chicha && !g.plat) regles.push(['Avec votre chicha', tous.filter(estPlat)]);
   if (g.plat && !g.dessert) regles.push(['Pour finir', tous.filter(estDessert)]);
-  if ((g.chicha || g.plat) && !g.boisson) regles.push(['À boire', tous.filter((a) => estBoisson(a) && !estCompris(a))]);
   const out = [];
   for (const [raison, L] of regles) {
     const a = parVentes(L).find((x) => ok(x) && !out.some((o) => o.a.n === x.n));
     if (a) out.push({ a, raison });
     if (out.length >= max) return out;
   }
-  // Dernier recours : « Souvent pris avec », d'après les vraies additions (60 jours).
-  if (!out.length) {
-    const score = new Map();
-    panier.forEach((l) => (donnees.assoc?.[l.n] ?? []).forEach((b, i) => score.set(b, (score.get(b) || 0) + 10 - i)));
-    for (const n of [...score.keys()].sort((x, y) => score.get(y) - score.get(x))) {
-      if (out.length >= max) break;
-      if (ok(articles.get(n))) out.push({ a: articles.get(n), raison: 'Souvent pris avec' });
-    }
-  }
   return out;
 }
 function tuile(a, petite, raison) {
   // v42 : photo s'il y en a une, sinon rien (plus de lettre à la place) ; photo introuvable : le cadre disparaît aussi.
-  const F = !petite && formules.find((f) => f.comps.some((c) => c.n === a.n) && economie(f.F));
+  const F = !petite && principalDe(a).find((f) => economie(f.F));
   return h('div', { class: `tuile${petite ? ' petite' : ' grande'}${a.photo ? '' : ' sans-photo'}`, 'data-n': a.n, onclick: () => ouvrirArticle(a.n) },
     a.photo ? h('div', { class: 'tuile-photo' }, photo(petite ? mini(a.photo) : moyen(a.photo), petite ? 240 : 480)) : null,
     raison ? h('div', { class: 'tuile-raison' }, raison) : null,
@@ -634,10 +650,10 @@ function afficherSuggestions() {
   const z = $('#panier-suggestions');
   if (!z) return;
   if (!panier.length || !peutCommander()) { z.replaceChildren(); return; }
-  const F = suggestionsFormules().slice(0, 1), C = suggestionsArticles(2 - F.length);
+  const F = suggestionsFormules().slice(0, 1), C = F.length ? [] : suggestionsArticles(1);
   z.replaceChildren(...[ // replaceChildren écrirait « null » : les blocs absents sont retirés avant
     ...F.map(blocFormule),
-    C.length ? h('div', { class: 'completer' }, h('span', { class: 'surtitre' }, C.length === 1 ? C[0].raison : 'À ajouter ?'), h('div', { class: 'completer-liste' }, C.map((x) => tuile(x.a, true, C.length > 1 ? x.raison : '')))) : null].filter(Boolean));
+    C.length ? h('div', { class: 'completer' }, h('span', { class: 'surtitre' }, C[0].raison), h('div', { class: 'completer-liste' }, C.map((x) => tuile(x.a, true, '')))) : null].filter(Boolean));
 }
 
 // ── Relance au moment de l'ajout (v44) ──────────────────────────────
@@ -725,7 +741,7 @@ function afficherBarre(secoue = false) {
   if (secoue) { barre.classList.remove('secoue'); void barre.offsetWidth; barre.classList.add('secoue'); }
 }
 
-// Feuille d'un article : un choix par groupe d'options (tous obligatoires, comme dans l'appli), quantité.
+// Feuille d'un article : un choix par groupe d'options (obligatoires, sauf le goût mixte et la boisson comprise de la chicha), quantité.
 let articleOuvert = null;
 // opts.sel : choix déjà faits (passage en formule) ; opts.retirer : lignes du panier (clés) remplacées par la formule,
 // retirées seulement quand la formule est vraiment ajoutée (fermer la feuille ne fait rien perdre).
@@ -747,7 +763,7 @@ function ouvrirArticle(n, opts = {}) {
   $('#art-desc').textContent = a.sub ?? '';
   const peut = peutCommander();
   // v44 : l'article existe aussi en formule moins chère que ses éléments séparés : une seule proposition, avec l'économie.
-  const fo = peut && !estFormule(a) && !opts.retirer ? formules.filter((f) => f.comps.some((c) => c.n === a.n) && economie(f.F)).sort((x, y) => prixMini(x.F) - prixMini(y.F))[0] : null;
+  const fo = peut && !estFormule(a) && !opts.retirer ? principalDe(a).filter((f) => economie(f.F)).sort((x, y) => prixMini(x.F) - prixMini(y.F))[0] : null;
   $('#art-offre').hidden = !fo;
   if (fo) {
     const eco = economie(fo.F);
@@ -756,12 +772,13 @@ function ouvrirArticle(n, opts = {}) {
       h('button', { class: 'btn', type: 'button', onclick: () => ouvrirArticle(fo.F.n) }, 'Voir'));
   }
   $('#art-groupes').replaceChildren(...a.o.filter((g) => donnees.options[g]).map((g, i) => {
-    const grp = donnees.options[g];
-    const seul = grp.choices.length === 1;
+    const grp = donnees.options[g], sans = estBoissonFacultative(g, a);
+    const choix = sans ? [...grp.choices, { n: SANS }] : grp.choices;
+    const seul = choix.length === 1;
     return h('fieldset', {},
-      h('legend', { class: 'surtitre' }, estMixte(g) ? `${grp.label} · facultatif` : grp.label),
-      h('div', { class: 'puces' }, grp.choices.map((c) => h('label', {},
-        h('input', { type: 'radio', name: `g${i}`, value: c.n, 'data-g': g, checked: seul || (opts.sel && opts.sel[g] === c.n) || (estMixte(g) && !(opts.sel && opts.sel[g]) && c.n === NON), disabled: !peut }),
+      h('legend', { class: 'surtitre' }, estFacultatif(g, a) ? `${grp.label} · facultatif` : grp.label),
+      h('div', { class: 'puces' }, choix.map((c) => h('label', {},
+        h('input', { type: 'radio', name: `g${i}`, value: c.n, 'data-g': g, checked: seul || (opts.sel && opts.sel[g] === c.n) || (estMixte(g) && !(opts.sel && opts.sel[g]) && c.n === NON) || (sans && opts.sel && Object.keys(opts.sel).length > 0 && !opts.sel[g] && c.n === SANS), disabled: !peut }),
         h('span', {}, c.add ? [`${c.n} `, h('b', { class: 'prix-plus' }, `+${euros(c.add)}`)] : c.n)))));
   }));
   majMixte();
@@ -776,12 +793,12 @@ function ouvrirArticle(n, opts = {}) {
 }
 function choixFeuille() {
   const sel = {};
-  for (const i of $('#art-groupes').querySelectorAll('input:checked')) sel[i.dataset.g] = i.value;
+  for (const i of $('#art-groupes').querySelectorAll('input:checked')) if (i.value !== SANS) sel[i.dataset.g] = i.value;
   return sel;
 }
 function majPrixFeuille() {
   const { a, q } = articleOuvert;
-  const sel = choixFeuille(), complet = a.o.every((g) => sel[g]);
+  const sel = choixFeuille(), complet = a.o.every((g) => sel[g] || (estBoissonFacultative(g, a) && coche(g)));
   $('#art-ajouter').textContent = complet ? `Ajouter · ${euros(prixLigne({ n: a.n, sel, q }) * q)}` : 'Ajouter';
 }
 // Goût mixte : le goût déjà choisi n'est pas proposé en 2e goût.
@@ -801,8 +818,8 @@ $('#art-fermer').onclick = () => fermerFeuille($('#feuille-article'));
 $('#art-ajouter').onclick = () => {
   const { a, q } = articleOuvert;
   const sel = choixFeuille();
-  const manque = a.o.find((g) => !sel[g]);
-  if (manque) { $('#art-erreur').textContent = `Choisissez : ${donnees.options[manque].label.toLowerCase()}.`; return; }
+  const manque = a.o.find((g) => !sel[g] && !(estBoissonFacultative(g, a) && coche(g)));
+  if (manque) { $('#art-erreur').textContent = estBoissonFacultative(manque, a) ? `${donnees.options[manque].label} : choisissez-la, ou « ${SANS} ».` : `Choisissez : ${donnees.options[manque].label.toLowerCase()}.`; return; }
   const mixte = a.o.find((g) => estMixte(g) && sel[g] !== NON && sel[g] === sel.gout);
   if (mixte) { $('#art-erreur').textContent = 'Mixte : choisissez 2 goûts différents.'; return; }
   const retirer = articleOuvert.retirer;
