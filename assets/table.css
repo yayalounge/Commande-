@@ -181,6 +181,7 @@ body.avec-barre .pastille-suivi { bottom: calc(5.4rem + env(safe-area-inset-bott
 .pastille-suivi.change { animation: secoue 0.4s var(--ease); }
 @keyframes pouls { 50% { opacity: 0.25; } }
 .suivi-carte .recommander { margin-top: 0.7rem; width: 100%; min-height: 2.8rem; font-size: 0.75rem; }
+.suivi-carte a.recommander { color: var(--blanc); text-decoration: none; }
 .carte { padding-bottom: 12rem; }
 @media (prefers-reduced-motion: reduce) { .pastille-suivi, .pastille-suivi .point { animation: none; } }
 

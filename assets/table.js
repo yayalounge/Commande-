@@ -35,7 +35,10 @@ const jeton = () => Array.from(crypto.getRandomValues(new Uint8Array(20)), (b) =
 // Numéro d'envoi : le même tant que le panier ne change pas. Si la réponse se perd (réseau), le renvoi rend la
 // commande déjà créée au lieu d'en créer une deuxième (gardé aussi si la page est rechargée).
 const CLE_ENVOI = `yaya-envoi-${table}`;
-let envoiId = (() => { const e = lire(CLE_ENVOI, null); return e && Date.now() - e.le < 600_000 && /^[A-Za-z0-9_-]{20}$/.test(e.id) ? e.id : null; })();
+// v48 : gardé 1 h (avant 10 min ; l'appli du gérant reconnaît le numéro aussi longtemps que la commande existe).
+let incertaine = false; // la réponse du dernier envoi s'est perdue : la commande est peut-être déjà chez l'équipe
+let envoiId = (() => { const e = lire(CLE_ENVOI, null); if (!e || Date.now() - e.le > 3600_000 || !/^[A-Za-z0-9_-]{20}$/.test(e.id)) return null; incertaine = !!e.incertaine; return e.id; })();
+const PEUT_ETRE = 'Votre commande est peut-être déjà partie. Touchez « Vérifier l’envoi » : elle ne partira jamais deux fois.';
 
 // ── État ────────────────────────────────────────────────────────────
 // donnees = { table, etat: {ouvert, soiree, pause}, carte: [{nom, articles: [{n, p, sub, o, photo}]}], options, relecture, limites }
@@ -45,7 +48,7 @@ const CLE_PANIER = `yaya-panier-${table}`;
 // Une ligne : { n, sel: { groupe: choix }, q }. Le prix est recalculé par l'appli du gérant à l'envoi.
 let panier = (() => { const p = lire(CLE_PANIER, null); return p && Date.now() - p.le < 3 * 3600_000 && Array.isArray(p.lignes) ? p.lignes : []; })();
 let mesCommandes = lire('yaya-commandes', []).filter((c) => c && Date.now() - c.le < 12 * 3600_000);
-const sauverPanier = () => { envoiId = null; ecrire(CLE_ENVOI, null); ecrire(CLE_PANIER, { le: Date.now(), lignes: panier }); };
+const sauverPanier = () => { envoiId = null; incertaine = false; ecrire(CLE_ENVOI, null); ecrire(CLE_PANIER, { le: Date.now(), lignes: panier }); };
 const peutCommander = () => !!(donnees?.table && donnees.etat.ouvert);
 const sauverCommandes = () => ecrire('yaya-commandes', mesCommandes);
 const cleLigne = (l) => l.n + '|' + Object.keys(l.sel).filter((g) => !(estMixte(g) && l.sel[g] === NON)).sort().map((g) => g + '=' + l.sel[g]).join('|');
@@ -107,6 +110,9 @@ function glisserPourFermer(d) {
 
 function toast(texte, duree = 2000) {
   const t = $('#toast');
+  // v48 : une feuille ouverte couvre tout le reste ; le message s'affiche donc dedans, pas derrière son voile.
+  const f = document.querySelector('dialog.feuille[open]');
+  if (t.parentNode !== (f || document.body)) (f || document.body).append(t);
   t.textContent = texte;
   t.classList.add('visible');
   clearTimeout(toast.t);
@@ -198,7 +204,9 @@ function carteFigee() {
   if (!p || typeof p.then !== 'function') return;
   p.then((f) => {
     const d = f && f.donnees;
-    if (donnees || fraiche || !carteValide(d) || Date.now() - (f.le || 0) > 7 * 86400_000) return; // plus de 7 jours : ignorée
+    // v48 : gardée 90 jours (avant : 7, donc morte une semaine après chaque mise en ligne). Affichage seulement : l'envoi attend
+    // la carte fraîche, et les prix sont recalculés par l'appli.
+    if (donnees || fraiche || !carteValide(d) || Date.now() - (f.le || 0) > 90 * 86400_000) return;
     // La table n'est connue qu'avec la réponse de l'appli (signature vérifiée) : en attendant, celle du QR.
     appliquerCarte({ ...d, table: table && k ? table : null }, true);
   }, () => {});
@@ -206,13 +214,18 @@ function carteFigee() {
 // Durée « carte visible » (ms depuis l'ouverture de la page), envoyée une fois avec la commande suivante.
 let vuMs = 0, vuEnvoye = false;
 const noterVu = () => { if (!vuMs && typeof performance === 'object' && performance.now) vuMs = Math.round(performance.now()); };
+let fraicheLe = 0;   // heure de la dernière carte reçue de l'appli
+let lent = false;    // v48 : l'appli ne répond pas (8 s ou échec) : on le dit, au lieu de cases grises ou d'un « réessayez » sans fin
 async function chargerCarte() {
   clearTimeout(chargerCarte.t);
+  const guet = setTimeout(() => { if (!fraiche) { lent = true; afficherBandeau(); } }, 8000);
   if (!donnees) { const g = carteGardee(); if (g) appliquerCarte(g, true); else carteFigee(); }
   let d;
   try {
     d = await carteDepart();
   } catch (e) {
+    clearTimeout(guet);
+    if (!fraiche) { lent = true; afficherBandeau(); }
     if (!donnees) $('#carte').replaceChildren(h('p', { class: 'chargement' }, e.message));
     chargerCarte.t = setTimeout(chargerCarte, 8000);
     return;
@@ -220,7 +233,8 @@ async function chargerCarte() {
   // v42 : comparée à ce qui est affiché à l'arrivée (carte gardée ou figée) : redessinée seulement si elle a changé.
   const empreinte = (x) => x && JSON.stringify([x.carte, x.options, x.top, x.assoc, !!x.table, x.etat && x.etat.ouvert]); // + service ouvert : les « + » en dépendent
   const redessiner = empreinte(donnees) !== empreinte(d) || !document.querySelector('.produit');
-  fraiche = true;
+  clearTimeout(guet);
+  fraiche = true; fraicheLe = Date.now(); lent = false;
   document.documentElement.setAttribute('data-carte', 'fraiche');
   ecrire(CLE_CARTE, { le: Date.now(), t: table, k, donnees: d });
   appliquerCarte(d, redessiner);
@@ -233,7 +247,7 @@ function appliquerCarte(d, redessiner) {
   // v41 : seulement avec la carte fraîche (une carte gardée sur le téléphone peut être périmée dans les deux sens).
   avisRetrait = '';
   if (fraiche) {
-    const perdues = panier.filter((l) => !ligneValide(l));
+    const perdues = incertaine ? [] : panier.filter((l) => !ligneValide(l)); // v48 : panier gelé si l'envoi est incertain
     if (perdues.length) {
       panier = panier.filter(ligneValide);
       const noms = [...new Set(perdues.map(nomIndisponible))];
@@ -249,23 +263,26 @@ function appliquerCarte(d, redessiner) {
   afficherSuivi();
   $('#pied').hidden = false;
   if (!fraiche) return;
+  if (redessiner && !envoiEnCours && estOuverte($('#feuille-panier'))) { if (panier.length) afficherPanier(); else fermerFeuille($('#feuille-panier')); } // v48 : prix à jour dans le panier ouvert
+  // v48 : une fiche ouverte sur l'ancienne carte est redessinée si le service a ouvert ou fermé entre-temps.
+  if (articleOuvert && articles.has(articleOuvert.a.n) && estOuverte($('#feuille-article')) && articleOuvert.peut !== peutCommander()) ouvrirArticle(articleOuvert.a.n);
   // Avant l'ouverture du service ou pendant une pause : on relit la carte de temps en temps pour se débloquer seul.
   if (donnees.table && !donnees.etat.ouvert) chargerCarte.t = setTimeout(chargerCarte, 30000);
 }
 
 function afficherBandeau() {
-  const b = $('#bandeau'), e = donnees.etat;
+  const b = $('#bandeau'), e = donnees && donnees.etat;
   // Carte gardée sur le téléphone : pas de message tant que l'appli n'a pas répondu (il pourrait être faux).
-  const msg = !fraiche ? null : !donnees.table
+  const msg = !fraiche ? (lent ? [h('b', {}, 'Connexion lente. '), donnees ? 'La carte se met à jour. Pressé ? Commandez au comptoir.' : 'La carte arrive. Pressé ? Demandez-la au comptoir.'] : null) : !donnees.table
     ? [h('b', {}, 'QR code non reconnu. '), 'Vous pouvez regarder la carte. Pour commander, scannez le QR de votre table ou demandez au comptoir.']
     : e.pause
       ? [h('b', {}, 'Commandes par téléphone en pause. '), 'Commandez au comptoir, on revient vite.']
       : !e.soiree
-        ? [h('b', {}, 'Pas encore ouvert. '), 'Les commandes à table ouvrent quand le service commence. Vous pouvez déjà regarder la carte.']
+        ? [h('b', {}, 'Service fermé pour le moment. '), 'Les commandes à table ouvrent quand le service commence. Vous pouvez déjà regarder la carte.']
         : null;
   b.hidden = !msg;
   if (msg) b.replaceChildren(...msg);
-  document.body.classList.toggle('lecture', !peutCommander());
+  if (donnees) document.body.classList.toggle('lecture', !peutCommander());
 }
 
 // v44 · Refonte « donner faim » : une vitrine « À manger » en haut (grandes photos des plats), les rubriques riches en
@@ -347,7 +364,15 @@ function majBadges() {
     else { btn.classList.toggle('dedans', n > 0); btn.textContent = n > 0 ? String(n) : '+'; }
   }
 }
+// v48 · Panier gelé pendant l'envoi (ce qui part = ce qui est affiché) et tant qu'on ne sait pas si la commande est arrivée
+// (la modifier puis la renvoyer en créerait une deuxième).
+function panierGele() {
+  if (envoiEnCours) { toast('Envoi en cours…'); return true; }
+  if (incertaine && panier.length) { toast(PEUT_ETRE, 5000); return true; }
+  return false;
+}
 function retirerUn(n) {
+  if (panierGele()) return;
   for (let i = panier.length - 1; i >= 0; i--) if (panier[i].n === n) {
     panier[i].q--;
     if (panier[i].q <= 0) panier.splice(i, 1);
@@ -701,7 +726,7 @@ const nbArticles = () => panier.reduce((s, l) => s + l.q, 0);
 const totalPanier = () => r2(panier.reduce((s, l) => s + prixLigne(l) * l.q, 0));
 
 function ajouter(n, q, sel = {}) {
-  if (envoiEnCours) { toast('Envoi en cours…'); return false; }
+  if (panierGele()) return false;
   const lim = donnees.limites;
   if (nbArticles() + q > lim.articles) { toast(`${lim.articles} articles au plus par commande`); return false; }
   const ligne = { n, sel, q };
@@ -743,11 +768,13 @@ function afficherBarre(secoue = false) {
 
 // Feuille d'un article : un choix par groupe d'options (obligatoires, sauf le goût mixte et la boisson comprise de la chicha), quantité.
 let articleOuvert = null;
+// Pourquoi on ne peut pas commander. v48 : sur une carte gardée, on ne sait pas encore : jamais « ouvre à 17 h » en plein service.
+const pourquoiPas = () => (!fraiche ? 'La carte se met à jour, un instant…' : !donnees?.table ? 'Pour commander, scannez le QR code de votre table.' : donnees.etat.pause ? 'Commandes par QR en pause : commandez au comptoir.' : 'Les commandes ouvrent avec la soirée, à partir de 17 h.');
 // opts.sel : choix déjà faits (passage en formule) ; opts.retirer : lignes du panier (clés) remplacées par la formule,
 // retirées seulement quand la formule est vraiment ajoutée (fermer la feuille ne fait rien perdre).
 function ouvrirArticle(n, opts = {}) {
   const a = articles.get(n);
-  articleOuvert = { a, q: 1, retirer: opts.retirer || null };
+  articleOuvert = { a, q: 1, retirer: opts.retirer || null, peut: peutCommander() };
   const img = $('#art-photo');
   img.hidden = !a.photo;
   // v44 : la photo moyenne (déjà vue dans la carte, donc en cache) s'affiche tout de suite, la grande la remplace une fois arrivée.
@@ -784,7 +811,7 @@ function ouvrirArticle(n, opts = {}) {
   majMixte();
   $('#art-qte').textContent = '1';
   // v44.1 : sans soirée ouverte (ou QR en pause, ou sans table), on le dit au lieu de ne montrer que « Fermer ».
-  $('#art-erreur').textContent = peut ? '' : !donnees?.table ? 'Pour commander, scannez le QR code de votre table.' : donnees.etat.pause ? 'Commandes par QR en pause : commandez au comptoir.' : 'Les commandes ouvrent avec la soirée, à partir de 17 h.';
+  $('#art-erreur').textContent = peut ? '' : pourquoiPas();
   $('#art-ajouter').hidden = !peut;
   $('#form-article').querySelector('.ligne-quantite').hidden = !peut;
   majPrixFeuille();
@@ -844,11 +871,16 @@ function afficherPanier() {
   }));
   $('#panier-total').textContent = euros(totalPanier());
   $('#envoyer').disabled = !panier.length || !peutCommander();
+  $('#envoyer').textContent = incertaine ? 'Vérifier l’envoi' : 'Envoyer la commande';
+  if (incertaine) $('#panier-erreur').textContent = PEUT_ETRE;
+  else if (panier.length && !peutCommander()) $('#panier-erreur').textContent = pourquoiPas();
   afficherSuggestions();
 }
 function changerQte(i, d) {
+  if (panierGele()) return;
   const l = panier[i];
-  if (d > 0 && (l.q >= donnees.limites.quantite || nbArticles() >= donnees.limites.articles)) return;
+  if (d > 0 && l.q >= donnees.limites.quantite) return toast(`${donnees.limites.quantite} au plus du même article`);
+  if (d > 0 && nbArticles() >= donnees.limites.articles) return toast(`${donnees.limites.articles} articles au plus par commande`);
   l.q += d;
   if (l.q <= 0) panier.splice(i, 1);
   sauverPanier(); majBadges(); afficherBarre();
@@ -871,16 +903,16 @@ for (const d of document.querySelectorAll('dialog.feuille')) {
 // l'appli du gérant ne garde que « sur place ». Le VPN ne change rien (c'est le GPS du téléphone, pas l'adresse IP).
 // v3 : une seule demande à la fois. La position préparée à l'ouverture du panier est reprise à l'envoi (deux
 // demandes en même temps se gênent et l'envoi attendait plusieurs secondes de plus).
-let posEnCours = null, posDerniere = null;
+let posEnCours = null, posDerniere = null, posNeuve = false; // v48 · posNeuve : la dernière a été refusée, il en faut une vraie nouvelle
 const position = () => {
   if (posDerniere && Date.now() - posDerniere.le < 90_000) return Promise.resolve({ pos: posDerniere.pos });
   if (posEnCours) return posEnCours;
   posEnCours = new Promise((ok) => {
     if (!navigator.geolocation) return ok({ erreur: 'absent' });
     navigator.geolocation.getCurrentPosition(
-      (p) => { const pos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy) }; posDerniere = { pos, le: Date.now() }; ok({ pos }); },
+      (p) => { const pos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy) }; posDerniere = { pos, le: Date.now() }; posNeuve = false; ok({ pos }); },
       (e) => ok({ erreur: e.code === 1 ? 'refus' : 'introuvable' }),
-      { enableHighAccuracy: true, maximumAge: 120000, timeout: 12000 });
+      { enableHighAccuracy: true, maximumAge: posNeuve ? 0 : 120000, timeout: posNeuve ? 20000 : 12000 });
   }).then((r) => { posEnCours = null; return r; });
   return posEnCours;
 };
@@ -938,8 +970,21 @@ function rouvrirPanier() {
   afficherPanier();
   ouvrirFeuille($('#feuille-panier'));
 }
+// v48 · réponse perdue : on redemande tout seul, 2 fois, avec le même numéro (l'appli rend la commande déjà créée, jamais une 2e).
+async function commander(envoi) {
+  for (let essai = 0; ; essai++) {
+    try { return await api('commander', envoi, appareil); }
+    catch (e) {
+      if (e.code !== 'reseau' || essai >= 2) throw e;
+      incertaine = true;
+      ecrire(CLE_ENVOI, { id: envoiId, le: lire(CLE_ENVOI, {}).le || Date.now(), incertaine }); // page fermée pendant l'attente : le numéro et l'état restent
+      await new Promise((ok) => setTimeout(ok, 1500 * (essai + 1)));
+    }
+  }
+}
 async function envoyer() {
-  if (envoiEnCours || !panier.length || !peutCommander()) return;
+  if (envoiEnCours || !panier.length) return;
+  if (!peutCommander()) { vue(false); $('#panier-erreur').textContent = pourquoiPas(); return; } // v48 : service fermé panier ouvert
   // v42 : jamais d'envoi sur une carte gardée ou figée (prix, service ouvert) : on attend la réponse de l'appli.
   if (!fraiche) return toast('La carte se met à jour, réessayez dans un instant.', 2500);
   envoiEnCours = true;
@@ -951,13 +996,27 @@ async function envoyer() {
   pastilleEnvoi(true);
   let envoye = false;
   try {
+    // v48 · carte de plus de 3 min : relue avant l'envoi (le téléphone cherche sa position pendant ce temps). Un prix ou un
+    // article a changé : on montre le nouveau total au lieu d'envoyer en silence un autre prix.
+    let vu = totalPanier();
+    if (!incertaine && Date.now() - fraicheLe > 180_000) {
+      const p = position();
+      avisRetrait = '';
+      await Promise.race([chargerCarte(), new Promise((fin) => setTimeout(fin, 6000))]);
+      if (!panier.length || !peutCommander() || avisRetrait || totalPanier() !== vu) {
+        await p;
+        const avant = vu, m = !peutCommander() ? pourquoiPas() : avisRetrait || `Un prix a changé : ${euros(totalPanier())} au lieu de ${euros(avant)}. Vérifiez, puis envoyez.`;
+        if (panier.length) { rouvrirPanier(); $('#panier-erreur').textContent = m; } else toast(m, 5000);
+        return;
+      }
+    }
     const { pos, erreur } = await position();
     if (!pos) { rouvrirPanier(); return afficherVerif(erreur === 'refus' ? 'refus' : 'introuvable'); }
     if (!envoiId) { envoiId = jeton(); ecrire(CLE_ENVOI, { id: envoiId, le: Date.now() }); }
     const envoyees = panier.map((l) => ({ n: l.n, sel: { ...l.sel }, q: l.q }));
     const envoi = { t: donnees.table, k, pos, envoi: envoiId, lines: envoyees };
     if (!vuEnvoye && vuMs) envoi.vu = vuMs;
-    const { commande } = await api('commander', envoi, appareil);
+    const { commande } = await commander(envoi);
     envoye = true;
     if (envoi.vu) vuEnvoye = true;
     panier = [];
@@ -966,17 +1025,22 @@ async function envoyer() {
     sauverCommandes();
     navigator.vibrate?.([20, 40, 20]);
     afficherSuivi([commande], commande.id);
-    toast(`Commande n° ${commande.numero} envoyée`, 3000);
+    if (Math.abs(commande.total - vu) > 0.005) toast(`Commande n° ${commande.numero} envoyée. Total : ${euros(commande.total)} (un prix a changé).`, 6000);
+    else toast(`Commande n° ${commande.numero} envoyée`, 3000);
     const carteSuivi = document.getElementById(`suivi-${commande.id}`);
     if (carteSuivi && carteSuivi.scrollIntoView) carteSuivi.scrollIntoView({ block: 'center' });
     suivre();
   } catch (e) {
+    // v48 · réponse perdue (réseau, ou appli débordée) : la commande est peut-être créée. Panier gelé, même numéro au prochain envoi.
+    incertaine = e.code === 'reseau' || (incertaine && !(e.statut >= 400 && e.statut < 500 && e.statut !== 429) && e.code !== 'pause');
+    if (envoiId) ecrire(CLE_ENVOI, { id: envoiId, le: lire(CLE_ENVOI, {}).le || Date.now(), incertaine });
+    if (['loin', 'imprecis', 'position'].includes(e.code)) { posDerniere = null; posNeuve = true; } // sinon « Réessayer » renvoyait la même position
     rouvrirPanier();
     if (e.code === 'loin') return afficherVerif('loin');
     if (e.code === 'imprecis') return afficherVerif('imprecis');
     if (e.code === 'position') return afficherVerif('introuvable');
     vue(false);
-    $('#panier-erreur').textContent = e.message;
+    $('#panier-erreur').textContent = incertaine ? PEUT_ETRE : e.message;
     if (['bloque', 'table_bloquee'].includes(e.code)) { panier = []; sauverPanier(); majBadges(); afficherBarre(); afficherPanier(); $('#panier-erreur').textContent = e.message; }
     if (['panier', 'ferme', 'pause', 'table'].includes(e.code)) chargerCarte().then(() => {
       if (!estOuverte($('#feuille-panier'))) return;
@@ -988,7 +1052,7 @@ async function envoyer() {
     envoiEnCours = false;
     $('#verif').classList.remove('attente');
     bouton.classList.remove('en-cours'); ok.classList.remove('en-cours');
-    bouton.textContent = 'Envoyer la commande';
+    bouton.textContent = incertaine ? 'Vérifier l’envoi' : 'Envoyer la commande';
     bouton.hidden = false;
     if (!envoye) bouton.disabled = !panier.length || !peutCommander();
     ok.disabled = false;
@@ -1011,6 +1075,7 @@ const TEXTES = {
   refusee: ['Refusée', 'L’équipe n’a pas pu la prendre : voyez le comptoir.'],
 };
 let suivies = [];
+const FIDELITE = $('#pied a')?.href || 'https://fidelite.kerrolabs.fr/c/yaya-lounge'; // même lien que le pied de page
 const dejaVues = new Set(); // l'animation d'entrée seulement la première fois (le suivi se redessine toutes les 10 s)
 const ATTENTE_LONGUE = 5 * 60_000;
 // Mesurée avec l'heure du téléphone (envoi enregistré ici), pas celle de Google : un téléphone mal réglé ne doit
@@ -1031,8 +1096,13 @@ function afficherSuivi(commandes, neuve) {
   if (commandes) suivies = [...commandes, ...suivies.filter((s) => !commandes.some((c) => c.id === s.id))].sort((a, b) => b.creeLe.localeCompare(a.creeLe));
   const visibles = suivies.filter((c) => TEXTES[c.statut] && c.statut !== 'reglee').slice(0, 4);
   const s = $('#suivi');
-  s.hidden = !visibles.length;
-  s.replaceChildren(...visibles.map((c) => {
+  // v48 · Addition réglée : un merci et la carte de fidélité, dès que plus rien n'est en cours (avant : la commande disparaissait sans un mot).
+  const merci = !suivies.some((c) => ['nouvelle', 'validee', 'servie'].includes(c.statut)) && suivies.some((c) => c.statut === 'reglee');
+  s.hidden = !visibles.length && !merci;
+  s.replaceChildren(...(merci ? [h('article', { class: 'suivi-carte merci' },
+    h('h3', {}, 'Merci et à bientôt.'),
+    h('p', {}, 'Votre addition est réglée. Pensez à faire tamponner votre carte de fidélité au comptoir.'),
+    h('a', { class: 'btn recommander', href: FIDELITE, rel: 'noopener' }, 'Ma carte de fidélité'))] : []), ...visibles.map((c) => {
     const longue = c.statut === 'nouvelle' && attendDepuis(c) > ATTENTE_LONGUE;
     const encore = ['validee', 'servie'].includes(c.statut) && peutCommander() && aRecommander(c).length;
     const entre = !dejaVues.has(c.id); dejaVues.add(c.id);
@@ -1070,13 +1140,17 @@ async function suivre() {
     }
     // L'équipe a mis les QR en pause, ou le service a fini : la page se remet en lecture seule.
     if (etat && donnees && (etat.ouvert !== donnees.etat.ouvert)) { donnees.etat = etat; afficherBandeau(); afficherBarre(); if (!etat.ouvert) chargerCarte.t = setTimeout(chargerCarte, 30000); }
-    if (!commandes.some((c) => c.statut === 'nouvelle' || c.statut === 'validee')) return;
+    if (!commandes.some((c) => c.statut === 'nouvelle' || c.statut === 'validee')) {
+      // v48 : servie, pas encore réglée : une relecture par minute, page visible, pour afficher le merci.
+      if (commandes.some((c) => c.statut === 'servie') && !document.hidden) suivre.t = setTimeout(suivre, 60000);
+      return;
+    }
   } catch {}
   // v41 : toutes les 5 s tant qu'une commande attend l'équipe, puis plus lentement (acceptée, servie).
   const attend = suivies.some((c) => c.statut === 'nouvelle');
   if (!document.hidden) suivre.t = setTimeout(suivre, attend ? 5000 : (donnees?.relecture ?? 10) * 1000);
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { suivre(); if (donnees && !peutCommander() && donnees.table) chargerCarte(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { suivre(); if (donnees && donnees.table && !envoiEnCours && (!peutCommander() || Date.now() - fraicheLe > 300_000)) chargerCarte(); } });
 
 chargerCarte();
 suivre();

@@ -8,8 +8,8 @@
    - Carte figée (assets/carte.json) : réseau d'abord, la copie gardée seulement hors connexion.
    - Tout le reste (appels à Google, autres pages) : jamais touché.
    Pour tout arrêter : remplacer sw.js par un fichier qui fait self.registration.unregister(). */
-const VERSION = "ec3da6644c59";
-const NOYAU = ["./","assets/app.css?v=ec3da6644c59","assets/app.js?v=ec3da6644c59","assets/depart.js","assets/archivo.woff2","assets/logo.svg"];
+const VERSION = "c46bb1806ffd";
+const NOYAU = ["./","assets/app.css?v=c46bb1806ffd","assets/app.js?v=c46bb1806ffd","assets/depart.js","assets/archivo.woff2","assets/logo.svg"];
 const CACHE = 'yaya-' + VERSION;
 const base = new URL('./', self.location).pathname;
 
