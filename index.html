@@ -16,13 +16,13 @@
 <meta name="yaya-api" content="https://script.google.com/macros/s/AKfycbzZaYllsA9jTa1GpMvdKFK1MX_KyLH4fV7vkuxDD_SAQ2sfzqd9R-oJkt9b5yhAe61j1g/exec">
 <link rel="preconnect" href="https://script.google.com">
 <link rel="preconnect" href="https://script.googleusercontent.com">
-<link rel="preload" href="assets/app.css?v=c46bb1806ffd" as="style">
-<link rel="preload" href="assets/app.js?v=c46bb1806ffd" as="script">
+<link rel="preload" href="assets/app.css?v=94ac07f6a8ea" as="style">
+<link rel="preload" href="assets/app.js?v=94ac07f6a8ea" as="script">
 <!-- v42 : depart.js avant la feuille de style (un script attend le CSS demandé avant lui) ; CSS et JS préchargés en parallèle. -->
 <script src="assets/depart.js"></script>
-<link rel="stylesheet" href="assets/app.css?v=c46bb1806ffd">
+<link rel="stylesheet" href="assets/app.css?v=94ac07f6a8ea">
 <link rel="icon" href="assets/logo.svg">
-<script src="assets/app.js?v=c46bb1806ffd" defer></script>
+<script src="assets/app.js?v=94ac07f6a8ea" defer></script>
 </head>
 <body>
 <header class="entete" id="entete">
@@ -58,9 +58,9 @@
       <span class="surtitre">Quantité</span>
       <div class="quantite"><button type="button" id="art-moins" aria-label="Un de moins">−</button><output id="art-qte">1</output><button type="button" id="art-plus" aria-label="Un de plus">+</button></div>
     </div>
-    <p class="erreur-msg" id="art-erreur" role="alert"></p>
   </form>
   <div class="actions">
+    <p class="erreur-msg" id="art-erreur" role="alert"></p>
     <button class="btn btn--plein btn--large" id="art-ajouter" type="button">Ajouter</button>
     <button class="btn btn--large" id="art-fermer" type="button">Fermer</button>
   </div>
@@ -78,24 +78,11 @@
     <p class="erreur-msg" id="panier-erreur" role="alert"></p>
     <button class="btn btn--plein btn--large" id="envoyer" type="button">Envoyer la commande</button>
     <p class="rappel">L’équipe valide votre commande, puis vous réglez au comptoir comme d’habitude.</p>
-    <button class="btn btn--large" id="panier-fermer" type="button">Continuer</button>
-  </div>
-  <div class="verif" id="verif" hidden>
-    <div class="corps">
-      <svg class="verif-icone" viewBox="0 0 48 48" aria-hidden="true"><path d="M24 44s14-12.6 14-24a14 14 0 1 0-28 0c0 11.4 14 24 14 24Z" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="24" cy="20" r="5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
-      <h2 id="verif-titre">Confirmez que vous êtes au Yäya</h2>
-      <p class="verif-texte" id="verif-texte"></p>
-      <div class="verif-aide" id="verif-aide" hidden></div>
-      <p class="verif-note">Votre position sert uniquement à cette vérification. Elle n’est ni conservée, ni partagée.</p>
-    </div>
-    <div class="actions">
-      <p class="erreur-msg" id="verif-erreur" role="alert"></p>
-      <button class="btn btn--plein btn--large" id="verif-ok" type="button">Autoriser et envoyer</button>
-      <button class="btn btn--large" id="verif-retour" type="button">Retour au panier</button>
-    </div>
+    <button class="btn btn--large" id="panier-fermer" type="button">Ajouter autre chose</button>
   </div>
 </dialog>
 
+<p class="sr-only" id="annonce" role="status" aria-live="polite"></p>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

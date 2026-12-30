@@ -19,7 +19,6 @@
 .suivi-carte header { display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; margin-bottom: 0.35rem; }
 .suivi-carte h3 { font-size: 0.95rem; font-weight: 500; }
 .suivi-carte p { font-size: 0.85rem; color: var(--discret); }
-.suivi-carte.neuve { border-color: var(--trait-fort); }
 @keyframes entre { from { opacity: 0; transform: translateY(8px); } }
 
 .rubriques {
@@ -150,18 +149,134 @@ dialog.feuille::backdrop { background: rgb(0 0 0 / 0.65); animation: fondu 0.3s;
 .squelette { height: 5.4rem; border-bottom: 1px solid var(--trait); background: linear-gradient(90deg, transparent, rgb(242 241 238 / 0.05), transparent) 0 0 / 200% 100%; animation: brille 1.4s infinite; }
 @keyframes brille { to { background-position: -200% 0; } }
 
-/* Vérification de présence avant l'envoi */
-.verif { display: flex; flex-direction: column; min-height: 0; }
-.verif[hidden] { display: none; }
-.verif .corps { text-align: center; padding-top: 1.6rem; }
-.verif-icone { width: 3rem; height: 3rem; color: var(--blanc); margin: 0 auto 1rem; display: block; animation: entre 0.5s var(--ease); }
-.verif-texte { color: var(--texte); font-size: 0.95rem; margin: 0.7rem auto 0; max-width: 30ch; }
-.verif-aide { text-align: left; margin: 1.1rem 0 0; padding: 0.9rem 1rem; border: 1px solid var(--trait-fort); border-radius: 14px; font-size: 0.88rem; color: var(--texte); }
-.verif-aide b { color: var(--blanc); font-weight: 500; }
-.verif-aide ol { margin: 0.4rem 0 0; padding-left: 1.2rem; display: grid; gap: 0.25rem; }
-.verif-note { color: var(--discret); font-size: 0.78rem; margin: 1.1rem auto 0; max-width: 34ch; }
-.verif.attente .verif-icone { animation: pouls 1.2s ease-in-out infinite; }
-@keyframes pouls { 50% { opacity: 0.35; transform: translateY(-3px); } }
+/* ── v50 · Envoi, confirmation, carte de fidélité, « Commander autre chose » ──
+   Un seul bloc (« .grande ») : « .attente » tant que le serveur n'a pas répondu, puis « .phare » (la confirmation). Les règles
+   de base donnent l'état final ; « .anime » (posée une seule fois, à la réponse du serveur) joue le passage de l'un à l'autre. */
+.suivi.plein { min-height: calc(100vh - 6rem); align-content: start; }
+.grande { padding: 0.9rem 1rem 1rem; text-align: center; border-color: var(--trait-fort); }
+.embleme { width: 100%; height: 11.8rem; margin: 0 auto 0.35rem; overflow: visible; fill: none; stroke: var(--blanc); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+/* Taille de l'appareil, pas de la fenêtre : elle ne change pas quand les barres de Safari se replient. */
+@media (max-device-height: 850px) { .embleme { height: 9.8rem; } }
+@media (max-device-height: 600px) { .embleme { height: 8.4rem; } }
+.chicha .fin { stroke-width: 1.2; }
+.chicha .eau { stroke-width: 0.9; opacity: 0.55; }
+.chicha .embout { stroke-width: 3; }
+.halo { stroke: none; }
+.braises rect { fill: #d4703a; stroke: #f3bb8f; stroke-width: 0.9; }
+.bulle { stroke-width: 0.8; opacity: 0; }
+.fumee, .souffle { opacity: 0; }
+.brin { stroke-width: 1.4; }
+.b1 { stroke-width: 1.1; stroke-opacity: 0.7; }
+.b2 { stroke-width: 0.9; stroke-opacity: 0.5; }
+.b3 { stroke-width: 0.8; stroke-opacity: 0.38; }
+.b4 { stroke-width: 0.7; stroke-opacity: 0.28; }
+.anneau { stroke-width: 1.7; stroke-dasharray: 88.6 200; stroke-dashoffset: 276.8; }
+.coche { stroke-width: 3; stroke-dasharray: 100 120; }
+.attente .fumee { opacity: 1; }
+.attente .anneau, .attente .coche { opacity: 0; }
+/* Même hauteur de ligne pour « Envoi de votre commande » (plus long) et « Commande envoyée » : rien ne bouge. */
+.suivi-carte.grande h3 { font-size: 1.5rem; font-weight: 400; font-stretch: 112%; line-height: 1.8rem; }
+.suivi-carte.grande.attente h3 { font-size: 1.34rem; font-stretch: 105%; }
+@media (max-width: 350px) { .suivi-carte.grande h3 { font-size: 1.27rem; line-height: 1.55rem; } .suivi-carte.grande.attente h3 { font-size: 1.1rem; font-stretch: 104%; } }
+.suivi-carte .phare-ref { margin-top: 0.3rem; font-size: 0.88rem; color: var(--texte); font-variant-numeric: tabular-nums; }
+.suivi-carte .phare-lignes { margin-top: 0.55rem; font-size: 0.95rem; color: var(--blanc); }
+.phare-etat { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; align-content: center; min-height: 3.1rem; margin-top: 0.3rem; }
+@media (max-width: 350px) { .phare-etat { min-height: 4rem; } }
+.phare-etat > * { margin: 0.2rem 0.3rem; }
+
+.suivi-fidelite { padding: 1.1rem 1rem 1.1rem; border: 1px solid var(--trait-fort); border-radius: 14px; background: linear-gradient(135deg, rgb(242 241 238 / 0.09), rgb(242 241 238 / 0.02)); text-align: center; }
+.suivi-fidelite .surtitre { font-size: 0.62rem; letter-spacing: 0.2em; }
+.suivi-fidelite p { font-size: 0.8rem; color: var(--texte); }
+.suivi-fidelite .promesse { margin-top: 0.3rem; font-size: 1.05rem; line-height: 1.15; }
+.promesse b { display: block; color: var(--blanc); font-size: 1.95rem; font-weight: 400; font-stretch: 115%; letter-spacing: -0.01em; }
+@media (max-width: 350px) { .promesse b { font-size: 1.6rem; } }
+.suivi-fidelite .cette-visite { margin-bottom: 0.25rem; font-size: 0.95rem; color: var(--blanc); }
+@media (max-width: 350px) { .suivi-fidelite .cette-visite { font-size: 0.83rem; } }
+.suivi-fidelite p > span { display: inline-block; }
+.suivi-fidelite .btn { max-width: 26rem; margin-top: 0.5rem; min-height: 3.4rem; padding: 0 0.6rem; text-decoration: none; transition: transform 0.15s var(--ease); }
+.suivi-fidelite .regle { margin-top: 0.75rem; }
+@media (max-width: 350px) { .suivi-fidelite .btn { letter-spacing: 0.08em; } .suivi-fidelite .regle { font-size: 0.75rem; } }
+.suivi-fidelite .btn:not(.btn--plein) { color: var(--blanc); border-color: rgb(242 241 238 / 0.6); }
+.suivi-fidelite.attente .btn { opacity: 0.3; pointer-events: none; }
+.tampons { width: 100%; max-width: 21rem; height: auto; margin: 0.75rem auto 0.4rem; overflow: visible; fill: none; stroke: var(--blanc); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.tampons .rond { stroke: var(--trait-fort); stroke-width: 1; }
+.tampons .cinq { stroke: rgb(242 241 238 / 0.7); }
+.tampons text { fill: var(--discret); stroke: none; font-size: 15px; }
+.dix { stroke-width: 1.4; }
+.dix-fin { stroke-width: 0.6; opacity: 0.45; }
+.eclat { stroke-dasharray: 100 120; stroke: #f0a35e; stroke-width: 2; opacity: 0; }
+.badge circle { fill: var(--blanc); stroke: #171716; stroke-width: 4; }
+.tampons .badge text { fill: var(--noir); font-size: 16px; font-weight: 700; }
+.jauge { stroke-width: 2; stroke-dasharray: 100 120; stroke-linecap: butt; }
+.tampons .un { display: none; }
+.en-cours .un { display: block; fill: var(--blanc); }
+.en-cours .tampon, .en-cours .onde { display: none; }
+.cadeau { stroke-width: 1.2; }
+.tampon { transform: rotate(-11deg); transform-origin: 24px 26px; }
+.tampon circle { stroke-width: 2; }
+.tampon .fin { stroke-width: 0.8; }
+.tampon path { fill: var(--blanc); stroke: none; }
+.onde { opacity: 0; transform-origin: 24px 26px; }
+
+.encore { width: 100%; max-width: 26rem; margin: 0 auto; }
+.encore > .btn { min-height: 3.4rem; margin-bottom: 0.4rem; }
+.encore-ligne { display: flex; align-items: center; padding: 0.65rem 0.2rem 0.65rem 0; border-bottom: 1px solid var(--trait); cursor: pointer; touch-action: manipulation; }
+.encore-ligne:last-child { border-bottom: 0; }
+.encore-ligne .relance-corps .surtitre { font-size: 0.62rem; }
+.encore-ligne .mini-plus { flex: none; width: 2.75rem; height: 2.75rem; margin-left: 0.6rem; border-color: var(--blanc); font-size: 1.4rem; }
+#carte:focus { outline: none; }
+body.phare-visible .pastille-suivi { visibility: hidden; }
+body.en-envoi .barre { transform: translateY(110%); }
+body.en-envoi .pastille-suivi { bottom: calc(1rem + env(safe-area-inset-bottom)); }
+
+/* Pendant l'attente (en boucle) : la fumée monte, les braises respirent, l'eau bulle. Les mêmes boucles continuent sous « .anime »,
+   le temps que la fumée se dissipe : aucune coupure à la réponse du serveur. */
+.attente .brin, .anime .brin { stroke-dasharray: 100 120; animation: volute 3.8s ease-in-out infinite; }
+.attente .r1 .b0, .anime .r1 .b0 { animation-delay: -1.05s; }
+.attente .r1 .b1, .anime .r1 .b1 { animation-delay: -0.96s; }
+.attente .r1 .b2, .anime .r1 .b2 { animation-delay: -0.87s; }
+.attente .r1 .b3, .anime .r1 .b3 { animation-delay: -0.78s; }
+.attente .r1 .b4, .anime .r1 .b4 { animation-delay: -0.69s; }
+.attente .r2 .b0, .anime .r2 .b0 { animation-delay: -2.95s; }
+.attente .r2 .b1, .anime .r2 .b1 { animation-delay: -2.86s; }
+.attente .r2 .b2, .anime .r2 .b2 { animation-delay: -2.77s; }
+.attente .r2 .b3, .anime .r2 .b3 { animation-delay: -2.68s; }
+.attente .r2 .b4, .anime .r2 .b4 { animation-delay: -2.59s; }
+.attente .r1, .attente .r2, .anime .r1, .anime .r2 { transform-origin: 110px 96px; animation: ondule 2.6s ease-in-out infinite alternate; }
+.attente .r2, .anime .r2 { animation-duration: 3.3s; animation-delay: -1.2s; }
+.grande.attente .halo { animation: braise 2.4s ease-in-out infinite; }
+.grande.attente .bulle, .anime .embleme .bulle { animation: bulle 1.8s ease-in infinite; }
+.grande.attente .u2, .anime .embleme .u2 { animation-delay: -0.7s; }
+.grande.attente .u3, .anime .embleme .u3 { animation-delay: -1.25s; }
+/* À la réponse, 2,9 s en tout : les braises s'avivent et la fumée se dissipe (0), un dernier fil s'enroule et ferme l'anneau (0,1), la coche se trace (0,95),
+   un souffle part (1,15) ; la jauge du 1er tampon avance (0,95) ou, à 10 € commandés, le tampon tombe (1,5), puis une lueur fait
+   le tour de la 10e place et ses braises s'allument (1,8). */
+.anime .fumee { animation: dissipe 0.7s ease-out both; }
+.anime .halo { transform-origin: 110px 101px; animation: allume 0.9s ease-out; }
+.anime .bulles { animation: efface 1.4s ease-in both; }
+.anime:not(.en-cours) .un { display: block; animation: efface 0.15s linear 1.55s both; }
+.anime .anneau { animation: ferme 1s cubic-bezier(0.45, 0, 0.25, 1) 0.1s both; }
+.anime .coche { animation: trace 0.35s ease-out 0.95s both; }
+.anime .souffle { transform-origin: 110px 48px; animation: souffle 0.9s ease-out 1.15s; }
+.anime .jauge { transition: stroke-dashoffset 0.6s ease-in-out 0.95s; }
+.anime .tampon { animation: tampon 0.32s cubic-bezier(0.5, 0, 0.9, 0.5) 1.5s both; }
+.anime .onde { animation: souffle 0.45s ease-out 1.8s; }
+.anime .eclat { animation: tour 1s ease-in-out 1.8s; }
+.anime .tampons .halo { animation-delay: 2s; }
+.anime .embleme, .anime .tampons { will-change: transform; }
+@keyframes volute { from { opacity: 0; stroke-dashoffset: 100; transform: none; } 12% { opacity: 1; } 50% { opacity: 1; stroke-dashoffset: 0; transform: none; } to { opacity: 0; stroke-dashoffset: 0; transform: translateY(-12px); } }
+@keyframes ondule { from { transform: skewX(-5deg); } to { transform: skewX(5deg); } }
+@keyframes braise { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+@keyframes bulle { from { opacity: 0; transform: none; } 25%, 70% { opacity: 0.8; } to { opacity: 0; transform: translateY(-13px); } }
+@keyframes dissipe { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-10px); } }
+@keyframes efface { to { opacity: 0; } }
+@keyframes ferme { from { stroke-dashoffset: 379; } }
+@keyframes trace { from { stroke-dashoffset: 109; } }
+@keyframes souffle { from { opacity: 0.6; transform: scale(1); } to { opacity: 0; transform: scale(1.45); } }
+@keyframes tampon { from { opacity: 0; transform: rotate(4deg) scale(2); } 30% { opacity: 0.5; } }
+@keyframes tour { from { opacity: 0; stroke-dashoffset: 100; } 15%, 60% { opacity: 1; } to { opacity: 0; stroke-dashoffset: 0; } }
+@keyframes allume { 35% { opacity: 1; transform: scale(1.8); } }
+@media (prefers-reduced-motion: reduce) { .anime *, .attente * { animation: none !important; } }
 
 /* Suivi permanent : pastille en bas, au-dessus du panier quand il est là. */
 .pastille-suivi {
@@ -374,3 +489,15 @@ body.avec-relance .toast { bottom: calc(11rem + env(safe-area-inset-bottom)); }
   .relance-corps b { font-size: 0.88rem; }
   .relance-photo { width: 2.8rem; height: 2.8rem; margin-right: 0.55rem; }
 }
+
+.feuille .actions .erreur-msg:empty { display: none; }
+/* v50 · cibles d'au moins 44 px */
+.rubriques { padding-top: 0.5rem; padding-bottom: 0.5rem; }
+.rubriques a { padding: 0.72rem 1rem; }
+.puces span { padding: 0.65rem 0.95rem; }
+.tuile.grande .mini-plus, .ligne-panier .quantite button { width: 2.75rem; height: 2.75rem; }
+.voir-tout { position: relative; }
+.voir-tout::after { content: ''; position: absolute; top: -0.8rem; right: -0.6rem; bottom: -0.8rem; left: -0.6rem; }
+
+.feuille .corps:focus-visible { outline: none; }
+.rubriques a { border-color: var(--trait-fort); }

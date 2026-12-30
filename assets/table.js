@@ -14,6 +14,13 @@ const h = (tag, attrs = {}, ...enfants) => {
   for (const c of enfants.flat()) if (c != null && c !== false) e.append(c instanceof Node ? c : String(c));
   return e;
 };
+// v50 · Dessins (coche, tampons) : du SVG écrit ici, aucune donnée dedans.
+const svg = (tag, attrs, ...enfants) => {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const c in attrs) e.setAttribute(c, attrs[c]);
+  enfants.forEach((c) => e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c));
+  return e;
+};
 const r2 = (v) => Math.round(v * 100) / 100;
 // v44 : espace insécable avant « € » (le prix ne se coupe jamais en fin de ligne).
 const euros = (v) => (Number.isInteger(r2(v)) ? String(r2(v)) : r2(v).toFixed(2).replace('.', ',')) + '\u00a0€';
@@ -240,6 +247,7 @@ async function chargerCarte() {
   appliquerCarte(d, redessiner);
 }
 function appliquerCarte(d, redessiner) {
+  const avant = donnees && panier.length ? totalPanier() : 0;
   donnees = d;
   let i = 0;
   articles = new Map(donnees.carte.flatMap((c) => c.articles.map((a) => [a.n, { ...a, cat: c.nom, i: i++ }])));
@@ -247,7 +255,7 @@ function appliquerCarte(d, redessiner) {
   // v41 : seulement avec la carte fraîche (une carte gardée sur le téléphone peut être périmée dans les deux sens).
   avisRetrait = '';
   if (fraiche) {
-    const perdues = incertaine ? [] : panier.filter((l) => !ligneValide(l)); // v48 : panier gelé si l'envoi est incertain
+    const perdues = incertaine || envoiEnCours ? [] : panier.filter((l) => !ligneValide(l)); // v48 : panier gelé si l'envoi est incertain (v50 : ou en cours, sinon son numéro serait perdu)
     if (perdues.length) {
       panier = panier.filter(ligneValide);
       const noms = [...new Set(perdues.map(nomIndisponible))];
@@ -263,7 +271,16 @@ function appliquerCarte(d, redessiner) {
   afficherSuivi();
   $('#pied').hidden = false;
   if (!fraiche) return;
-  if (redessiner && !envoiEnCours && estOuverte($('#feuille-panier'))) { if (panier.length) afficherPanier(); else fermerFeuille($('#feuille-panier')); } // v48 : prix à jour dans le panier ouvert
+  // v48 : prix à jour dans le panier ouvert. v50 : il reste où le client l'a fait défiler, et un nouveau total est dit.
+  if (redessiner && !envoiEnCours && estOuverte($('#feuille-panier'))) {
+    if (!panier.length) fermerFeuille($('#feuille-panier'));
+    else {
+      const corps = $('#panier-corps'), y = corps.scrollTop;
+      afficherPanier(); corps.scrollTop = y;
+      if (avisRetrait) $('#panier-erreur').textContent = avisRetrait;
+      else if (!incertaine && peutCommander() && totalPanier() !== avant) $('#panier-erreur').textContent = `Un prix a changé : ${euros(totalPanier())} au lieu de ${euros(avant)}. Vérifiez, puis envoyez.`;
+    }
+  }
   // v48 : une fiche ouverte sur l'ancienne carte est redessinée si le service a ouvert ou fermé entre-temps.
   if (articleOuvert && articles.has(articleOuvert.a.n) && estOuverte($('#feuille-article')) && articleOuvert.peut !== peutCommander()) ouvrirArticle(articleOuvert.a.n);
   // Avant l'ouverture du service ou pendant une pause : on relit la carte de temps en temps pour se débloquer seul.
@@ -387,7 +404,7 @@ function allerA(id) {
   if (!cible) return;
   if (observerRubriques.activer) observerRubriques.activer(id);
   const y = cible.getBoundingClientRect().top + scrollY - $('#entete').offsetHeight - nav.offsetHeight + 4;
-  try { scrollTo({ top: y, behavior: 'smooth' }); } catch { scrollTo(0, y); }
+  try { scrollTo({ top: y, behavior: calme() ? 'auto' : 'smooth' }); } catch { scrollTo(0, y); }
 }
 function observerRubriques() {
   const nav = $('#rubriques');
@@ -606,9 +623,9 @@ function economie(F) {
   return gain > 0 ? { separe, gain } : null;
 }
 // Ce que contient déjà le panier (une formule compte pour ses éléments : Menu Smash = plat + boisson).
-function contenuPanier() {
+function contenuPanier(lignes = panier) {
   const g = { plat: false, dessert: false, boisson: false, chicha: false };
-  for (const l of panier) {
+  for (const l of lignes) {
     const a = articles.get(l.n);
     if (!a) continue;
     if (estFormule(a)) { const f = formules.find((x) => x.F.n === a.n); if (f) f.comps.forEach((c) => c.genres.forEach((x) => { if (x) g[x] = true; })); continue; }
@@ -818,6 +835,11 @@ function ouvrirArticle(n, opts = {}) {
   const corps = $('#form-article'); corps.scrollTop = 0;
   ouvrirFeuille($('#feuille-article'));
 }
+// v50 · Il manque un choix : on y va (sur un petit écran il est sous le bas de la feuille).
+function montrerGroupe(g) {
+  const i = [...$('#art-groupes').querySelectorAll('input')].find((x) => x.dataset.g === g), f = i && i.closest('fieldset'), c = $('#form-article');
+  if (f) c.scrollTop += f.getBoundingClientRect().top - c.getBoundingClientRect().top - 12;
+}
 function choixFeuille() {
   const sel = {};
   for (const i of $('#art-groupes').querySelectorAll('input:checked')) if (i.value !== SANS) sel[i.dataset.g] = i.value;
@@ -846,7 +868,7 @@ $('#art-ajouter').onclick = () => {
   const { a, q } = articleOuvert;
   const sel = choixFeuille();
   const manque = a.o.find((g) => !sel[g] && !(estBoissonFacultative(g, a) && coche(g)));
-  if (manque) { $('#art-erreur').textContent = estBoissonFacultative(manque, a) ? `${donnees.options[manque].label} : choisissez-la, ou « ${SANS} ».` : `Choisissez : ${donnees.options[manque].label.toLowerCase()}.`; return; }
+  if (manque) { $('#art-erreur').textContent = estBoissonFacultative(manque, a) ? `${donnees.options[manque].label} : choisissez-la, ou «\u00a0${SANS}\u00a0».` : `Choisissez : ${donnees.options[manque].label.toLowerCase()}.`; montrerGroupe(manque); return; }
   const mixte = a.o.find((g) => estMixte(g) && sel[g] !== NON && sel[g] === sel.gout);
   if (mixte) { $('#art-erreur').textContent = 'Mixte : choisissez 2 goûts différents.'; return; }
   const retirer = articleOuvert.retirer;
@@ -858,6 +880,7 @@ $('#art-ajouter').onclick = () => {
   }
 };
 
+const texteEnvoyer = () => (incertaine ? 'Vérifier l’envoi' : panier.length ? `Envoyer · ${euros(totalPanier())}` : 'Envoyer la commande');
 function afficherPanier() {
   $('#panier-erreur').textContent = '';
   $('#panier-lignes').replaceChildren(...panier.map((l, i) => {
@@ -871,7 +894,7 @@ function afficherPanier() {
   }));
   $('#panier-total').textContent = euros(totalPanier());
   $('#envoyer').disabled = !panier.length || !peutCommander();
-  $('#envoyer').textContent = incertaine ? 'Vérifier l’envoi' : 'Envoyer la commande';
+  $('#envoyer').textContent = texteEnvoyer();
   if (incertaine) $('#panier-erreur').textContent = PEUT_ETRE;
   else if (panier.length && !peutCommander()) $('#panier-erreur').textContent = pourquoiPas();
   afficherSuggestions();
@@ -887,10 +910,13 @@ function changerQte(i, d) {
   if (!panier.length) return fermerFeuille($('#feuille-panier'));
   afficherPanier();
 }
-$('#ouvrir-panier').onclick = () => { if (envoiEnCours) return toast('Envoi en cours…'); cacherRelance(); afficherPanier(); ouvrirFeuille($('#feuille-panier')); prechauffer(); };
-// En intérieur, le GPS met jusqu'à 10 s. Déjà autorisé : on le lance dès l'ouverture du panier, l'envoi reprend la
-// position obtenue (gardée 2 min par le téléphone) au lieu d'attendre. Jamais de demande d'autorisation ici.
-async function prechauffer() { if (peutCommander() && (await dejaAutorise())) position(); }
+// v50 · Panier ouvert sur une carte de plus d'une minute : relue en arrière-plan pendant que le client regarde (jamais au moment d'envoyer).
+let relecture = null;
+function ouvrirPanier() {
+  afficherPanier(); ouvrirFeuille($('#feuille-panier'));
+  if (fraiche && !relecture && Date.now() - fraicheLe > 60_000) relecture = chargerCarte().then(() => { relecture = null; });
+}
+$('#ouvrir-panier').onclick = () => { if (envoiEnCours) return toast('Envoi en cours…'); cacherRelance(); ouvrirPanier(); };
 $('#panier-fermer').onclick = () => fermerFeuille($('#feuille-panier'));
 for (const d of document.querySelectorAll('dialog.feuille')) {
   d.addEventListener('click', (e) => { if (e.target === d) fermerFeuille(d); });
@@ -898,70 +924,15 @@ for (const d of document.querySelectorAll('dialog.feuille')) {
   glisserPourFermer(d);
 }
 
-// ── Présence au salon ───────────────────────────────────────────────
-// Obligatoire pour envoyer : un QR photographié ne sert à rien loin du Yäya. La position part avec la commande,
-// l'appli du gérant ne garde que « sur place ». Le VPN ne change rien (c'est le GPS du téléphone, pas l'adresse IP).
-// v3 : une seule demande à la fois. La position préparée à l'ouverture du panier est reprise à l'envoi (deux
-// demandes en même temps se gênent et l'envoi attendait plusieurs secondes de plus).
-let posEnCours = null, posDerniere = null, posNeuve = false; // v48 · posNeuve : la dernière a été refusée, il en faut une vraie nouvelle
-const position = () => {
-  if (posDerniere && Date.now() - posDerniere.le < 90_000) return Promise.resolve({ pos: posDerniere.pos });
-  if (posEnCours) return posEnCours;
-  posEnCours = new Promise((ok) => {
-    if (!navigator.geolocation) return ok({ erreur: 'absent' });
-    navigator.geolocation.getCurrentPosition(
-      (p) => { const pos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy) }; posDerniere = { pos, le: Date.now() }; posNeuve = false; ok({ pos }); },
-      (e) => ok({ erreur: e.code === 1 ? 'refus' : 'introuvable' }),
-      { enableHighAccuracy: true, maximumAge: posNeuve ? 0 : 120000, timeout: posNeuve ? 20000 : 12000 });
-  }).then((r) => { posEnCours = null; return r; });
-  return posEnCours;
-};
-const dejaAutorise = async () => { try { return (await navigator.permissions.query({ name: 'geolocation' })).state === 'granted'; } catch { return false; } };
-const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-
-const VERIF = {
-  intro: ['Une dernière étape', 'Pour que seules les tables du Yäya puissent commander, votre téléphone va vous demander votre position, une seule fois. Elle sert juste à vérifier que vous êtes sur place.', 'Continuer et envoyer'],
-  refus: ['La position est bloquée', 'Votre commande est bien gardée. Autorisez la position en quelques secondes, puis réessayez :', 'Réessayer'],
-  introuvable: ['Position introuvable', 'Votre téléphone n’a pas trouvé sa position. Vérifiez que la localisation est activée, puis réessayez. Votre commande est bien gardée.', 'Réessayer'],
-  imprecis: ['Activez la position exacte', 'Votre téléphone ne donne qu’une position approximative : impossible de savoir si vous êtes au salon. Activez la position exacte :', 'Réessayer'],
-  loin: ['Vous semblez loin du Yäya', 'Les commandes à table se font sur place. Si vous êtes bien au salon, réessayez près d’une fenêtre, ou demandez à un serveur.', 'Réessayer'],
-};
-function aideReglages() {
-  return iphone
-    ? [h('b', {}, 'Sur iPhone'), h('ol', {}, h('li', {}, 'Réglages › Confidentialité et sécurité › Service de localisation : activé.'), h('li', {}, 'Plus bas, « Sites Safari » (ou votre navigateur) › « Lorsque l’app est active ».'), h('li', {}, 'Revenez ici, rechargez la page et touchez Réessayer.'))]
-    : [h('b', {}, 'Sur Android'), h('ol', {}, h('li', {}, 'Touchez l’icône à gauche de l’adresse, en haut de l’écran.'), h('li', {}, 'Autorisations › Position › Autoriser.'), h('li', {}, 'Vérifiez aussi que la localisation du téléphone est activée, puis touchez Réessayer.'))];
-}
-function aidePrecise() {
-  return iphone
-    ? [h('b', {}, 'Sur iPhone'), h('ol', {}, h('li', {}, 'Réglages › Confidentialité et sécurité › Service de localisation.'), h('li', {}, '« Sites Safari » (ou votre navigateur) › activez « Position exacte ».'), h('li', {}, 'Revenez ici et touchez Réessayer.'))]
-    : [h('b', {}, 'Sur Android'), h('ol', {}, h('li', {}, 'Touchez l’icône à gauche de l’adresse, en haut de l’écran.'), h('li', {}, 'Autorisations › Position : choisissez « Position exacte » (pas « approximative »).'), h('li', {}, 'Revenez ici et touchez Réessayer.'))];
-}
-function vue(verif) {
-  $('#panier-corps').hidden = verif; $('#panier-actions').hidden = verif; $('#verif').hidden = !verif;
-}
-function afficherVerif(cas, message) {
-  const [titre, texte, bouton] = VERIF[cas];
-  $('#verif-titre').textContent = titre;
-  $('#verif-texte').textContent = message || texte;
-  $('#verif-aide').hidden = cas !== 'refus' && cas !== 'imprecis';
-  if (cas === 'refus') $('#verif-aide').replaceChildren(...aideReglages());
-  if (cas === 'imprecis') $('#verif-aide').replaceChildren(...aidePrecise());
-  $('#verif-ok').textContent = bouton;
-  $('#verif-ok').disabled = false;
-  $('#verif-erreur').textContent = '';
-  $('#verif').classList.remove('attente');
-  vue(true);
-}
-$('#verif-retour').onclick = () => vue(false);
-
 let envoiEnCours = false;
-// v41 : dès « Envoyer », le panier se ferme et une pastille « Envoi… » reste visible pendant la position et la réponse
-// de Google. « Envoyée » ne s'affiche qu'avec la réponse du serveur. En cas de souci, le panier se rouvre avec le message.
+// v50 : dès « Envoyer », le panier se ferme et l'écran d'envoi (scène, voir plus bas) prend la place de la future confirmation.
+// « Envoyée » ne s'affiche qu'avec la réponse du serveur. En cas de souci, la scène s'efface et le panier se rouvre avec le
+// message. La pastille « Envoi… » (v41) ne se voit que si le client descend dans la carte pendant ce temps.
 function pastilleEnvoi(oui) {
   const p = $('#pastille');
   if (!oui) return afficherPastille();
   p.hidden = false;
-  p.className = 'pastille-suivi pastille-suivi--nouvelle';
+  p.className = 'pastille-suivi pastille-suivi--nouvelle envoi';
   p.onclick = null;
   p.replaceChildren(h('span', { class: 'point', 'aria-hidden': 'true' }), h('b', {}, 'Envoi…'));
 }
@@ -984,37 +955,23 @@ async function commander(envoi) {
 }
 async function envoyer() {
   if (envoiEnCours || !panier.length) return;
-  if (!peutCommander()) { vue(false); $('#panier-erreur').textContent = pourquoiPas(); return; } // v48 : service fermé panier ouvert
+  if (!peutCommander()) { $('#panier-erreur').textContent = pourquoiPas(); return; } // v48 : service fermé panier ouvert
   // v42 : jamais d'envoi sur une carte gardée ou figée (prix, service ouvert) : on attend la réponse de l'appli.
   if (!fraiche) return toast('La carte se met à jour, réessayez dans un instant.', 2500);
   envoiEnCours = true;
-  const bouton = $('#envoyer'), ok = $('#verif-ok');
-  bouton.disabled = ok.disabled = true;
-  $('#panier-erreur').textContent = $('#verif-erreur').textContent = '';
+  const bouton = $('#envoyer');
+  bouton.disabled = true;
+  $('#panier-erreur').textContent = '';
   if (estOuverte($('#feuille-panier'))) { fermeParEnvoi = true; fermerFeuille($('#feuille-panier')); }
-  vue(false);
-  pastilleEnvoi(true);
+  const vu = totalPanier(), y0 = scrollY, debut = Date.now();
+  try { montrerEnvoi(); } catch {} // un dessin raté sur un vieux téléphone n'empêche jamais l'envoi
   let envoye = false;
   try {
-    // v48 · carte de plus de 3 min : relue avant l'envoi (le téléphone cherche sa position pendant ce temps). Un prix ou un
-    // article a changé : on montre le nouveau total au lieu d'envoyer en silence un autre prix.
-    let vu = totalPanier();
-    if (!incertaine && Date.now() - fraicheLe > 180_000) {
-      const p = position();
-      avisRetrait = '';
-      await Promise.race([chargerCarte(), new Promise((fin) => setTimeout(fin, 6000))]);
-      if (!panier.length || !peutCommander() || avisRetrait || totalPanier() !== vu) {
-        await p;
-        const avant = vu, m = !peutCommander() ? pourquoiPas() : avisRetrait || `Un prix a changé : ${euros(totalPanier())} au lieu de ${euros(avant)}. Vérifiez, puis envoyez.`;
-        if (panier.length) { rouvrirPanier(); $('#panier-erreur').textContent = m; } else toast(m, 5000);
-        return;
-      }
-    }
-    const { pos, erreur } = await position();
-    if (!pos) { rouvrirPanier(); return afficherVerif(erreur === 'refus' ? 'refus' : 'introuvable'); }
-    if (!envoiId) { envoiId = jeton(); ecrire(CLE_ENVOI, { id: envoiId, le: Date.now() }); }
+    if (!envoiId) envoiId = jeton();
+    ecrire(CLE_ENVOI, { id: envoiId, le: lire(CLE_ENVOI, null)?.le || Date.now(), incertaine: true }); // onglet fermé pendant l'envoi : « Vérifier l'envoi » au retour
     const envoyees = panier.map((l) => ({ n: l.n, sel: { ...l.sel }, q: l.q }));
-    const envoi = { t: donnees.table, k, pos, envoi: envoiId, lines: envoyees };
+    // v50 · « attendu » : le total affiché. L'appli refuse (409, « prix ») s'il a changé : plus besoin de relire la carte avant d'envoyer.
+    const envoi = { t: donnees.table, k, envoi: envoiId, lines: envoyees, attendu: vu };
     if (!vuEnvoye && vuMs) envoi.vu = vuMs;
     const { commande } = await commander(envoi);
     envoye = true;
@@ -1023,26 +980,27 @@ async function envoyer() {
     sauverPanier(); majBadges(); afficherBarre();
     mesCommandes = [{ id: commande.id, le: Date.now(), t: table, lignes: envoyees }, ...mesCommandes.filter((c) => c.id !== commande.id)].slice(0, 12);
     sauverCommandes();
+    const reste = calme() ? 0 : SCENE_MIN - (Date.now() - debut);
+    if (reste > 0) await new Promise((fin) => setTimeout(fin, reste)); // réponse immédiate : la scène ne clignote pas
     navigator.vibrate?.([20, 40, 20]);
     afficherSuivi([commande], commande.id);
+    // v50 : la confirmation est en haut de la page, sous l'en-tête : on y va, et elle est lue à voix haute (lecteur d'écran).
+    // Le message flottant ne sert plus qu'au prix changé.
+    $('#toast').classList.remove('visible'); // « … ajouté » encore affiché : il couvrirait la carte de fidélité
     if (Math.abs(commande.total - vu) > 0.005) toast(`Commande n° ${commande.numero} envoyée. Total : ${euros(commande.total)} (un prix a changé).`, 6000);
-    else toast(`Commande n° ${commande.numero} envoyée`, 3000);
-    const carteSuivi = document.getElementById(`suivi-${commande.id}`);
-    if (carteSuivi && carteSuivi.scrollIntoView) carteSuivi.scrollIntoView({ block: 'center' });
+    else if (TEXTES[commande.statut]) $('#annonce').textContent = `${TEXTES[commande.statut][2]} : n° ${commande.numero}, table ${commande.table || table}. ${phrase(commande)}`;
+    scrollTo(0, 0);
     suivre();
   } catch (e) {
     // v48 · réponse perdue (réseau, ou appli débordée) : la commande est peut-être créée. Panier gelé, même numéro au prochain envoi.
     incertaine = e.code === 'reseau' || (incertaine && !(e.statut >= 400 && e.statut < 500 && e.statut !== 429) && e.code !== 'pause');
-    if (envoiId) ecrire(CLE_ENVOI, { id: envoiId, le: lire(CLE_ENVOI, {}).le || Date.now(), incertaine });
-    if (['loin', 'imprecis', 'position'].includes(e.code)) { posDerniere = null; posNeuve = true; } // sinon « Réessayer » renvoyait la même position
+    if (e.code === 'prix' && !incertaine) envoiId = null; // rien n'a été créé : le prochain appui est un nouvel envoi
+    ecrire(CLE_ENVOI, envoiId && { id: envoiId, le: lire(CLE_ENVOI, null)?.le || Date.now(), incertaine });
+    retirerEnvoi(y0);
     rouvrirPanier();
-    if (e.code === 'loin') return afficherVerif('loin');
-    if (e.code === 'imprecis') return afficherVerif('imprecis');
-    if (e.code === 'position') return afficherVerif('introuvable');
-    vue(false);
     $('#panier-erreur').textContent = incertaine ? PEUT_ETRE : e.message;
     if (['bloque', 'table_bloquee'].includes(e.code)) { panier = []; sauverPanier(); majBadges(); afficherBarre(); afficherPanier(); $('#panier-erreur').textContent = e.message; }
-    if (['panier', 'ferme', 'pause', 'table'].includes(e.code)) chargerCarte().then(() => {
+    if (['panier', 'prix', 'ferme', 'pause', 'table'].includes(e.code)) chargerCarte().then(() => {
       if (!estOuverte($('#feuille-panier'))) return;
       if (!panier.length) return fermerFeuille($('#feuille-panier'));
       afficherPanier(); $('#panier-erreur').textContent = avisRetrait || e.message;
@@ -1050,29 +1008,24 @@ async function envoyer() {
   } finally {
     pastilleEnvoi(false);
     envoiEnCours = false;
-    $('#verif').classList.remove('attente');
-    bouton.classList.remove('en-cours'); ok.classList.remove('en-cours');
-    bouton.textContent = incertaine ? 'Vérifier l’envoi' : 'Envoyer la commande';
+    bouton.classList.remove('en-cours');
+    bouton.textContent = texteEnvoyer();
     bouton.hidden = false;
     if (!envoye) bouton.disabled = !panier.length || !peutCommander();
-    ok.disabled = false;
-    if (ok.classList.contains('en-cours') || /…$/.test(ok.textContent)) ok.textContent = VERIF.intro[2];
   }
 }
-// Premier envoi : on explique pourquoi avant que le téléphone ne demande. Déjà autorisé : on envoie directement.
-$('#envoyer').onclick = async () => { if (await dejaAutorise()) envoyer(); else afficherVerif('intro'); };
-$('#verif-ok').onclick = envoyer;
+$('#envoyer').onclick = envoyer;
 // Fermeture faite par l'envoi : l'événement « close » (asynchrone sur <dialog>) ne doit pas effacer un écran rouvert aussitôt.
 let fermeParEnvoi = false;
-$('#feuille-panier').addEventListener('close', () => { if (fermeParEnvoi) { fermeParEnvoi = false; return; } vue(false); $('#envoyer').hidden = false; $('#panier-total').parentElement.hidden = false; $('#panier-erreur').textContent = ''; });
+$('#feuille-panier').addEventListener('close', () => { if (fermeParEnvoi) { fermeParEnvoi = false; return; } $('#envoyer').hidden = false; $('#panier-total').parentElement.hidden = false; $('#panier-erreur').textContent = ''; });
 
 // ── Suivi des commandes de ce téléphone ─────────────────────────────
 const TEXTES = {
-  nouvelle: ['En attente', 'Envoyée. L’équipe va la valider.'],
-  validee: ['Acceptée', 'Validée par l’équipe, en préparation.'],
-  servie: ['Servie', 'Bonne dégustation. Vous réglez au comptoir.'],
-  reglee: ['Réglée', 'Merci et à bientôt.'],
-  refusee: ['Refusée', 'L’équipe n’a pas pu la prendre : voyez le comptoir.'],
+  nouvelle: ['En attente', 'Envoyée. L’équipe va la valider.', 'Commande envoyée'],
+  validee: ['Acceptée', 'Validée par l’équipe, en préparation.', 'Commande acceptée'],
+  servie: ['Servie', 'Bonne dégustation. Vous réglez au comptoir.', 'Commande servie'],
+  reglee: ['Réglée', 'Merci et à bientôt.', 'Commande réglée'],
+  refusee: ['Refusée', 'L’équipe n’a pas pu la prendre. Un serveur passe vous voir, ou venez au comptoir.', 'Commande refusée'],
 };
 let suivies = [];
 const FIDELITE = $('#pied a')?.href || 'https://fidelite.kerrolabs.fr/c/yaya-lounge'; // même lien que le pied de page
@@ -1087,35 +1040,243 @@ function recommander(c) {
   const lignes = aRecommander(c);
   let n = 0;
   for (const l of lignes) if (ajouter(l.n, l.q, { ...l.sel })) n++;
-  if (!n) return;
-  afficherPanier();
-  ouvrirFeuille($('#feuille-panier'));
-  prechauffer();
+  if (n) ouvrirPanier();
 }
+// ── v50 · Après la commande : confirmation, carte de fidélité, « Commander autre chose » ──
+// Trois blocs gardés d'un affichage à l'autre (le suivi est relu toutes les 5 s) : mis à jour sur place, jamais recréés,
+// donc l'animation ne se coupe pas et ne se rejoue pas. Elle n'est lancée que par envoyer(), après la réponse du serveur
+// (classe « anime ») ; sans cette classe (page rouverte, mouvements réduits), l'état final est affiché directement.
+const message = (c) => (c.statut === 'nouvelle' && attendDepuis(c) > ATTENTE_LONGUE ? 'Toujours en attente ? Faites signe à un serveur.' : c.statut === 'refusee' && donnees && donnees.etat && !donnees.etat.ouvert && !donnees.etat.pause ? 'Le service est terminé : la commande n’a pas été prise.' : TEXTES[c.statut][1]);
+const phrase = (c) => message(c).replace(/^Envoyée\. /, ''); // le titre le dit déjà
+const contenu = (c) => [c.lignes.map((l) => `${l.q}\u00a0×\u00a0${l.n}${l.d?.length ? ` (${l.d.join(', ')})` : ''}`).join(', ') + ' · ', h('b', { class: 'prix-suivi' }, euros(c.total))];
+const boutonRecommander = (c) => (['validee', 'servie', 'refusee'].includes(c.statut) && peutCommander() && aRecommander(c).length
+  ? h('button', { class: 'btn recommander', type: 'button', onclick: () => recommander(c) }, c.statut === 'refusee' ? 'Modifier et renvoyer' : 'Recommander la même chose') : null);
+const trait = (cls, d, plus) => svg('path', { class: cls, d, pathLength: 100, ...plus });
+// Une chicha au trait (repère 220 × 210, axe x = 110) : la même dans l'écran d'envoi et à la 10e place de la carte de fidélité.
+// « nom » : identifiant du halo de braise, un par dessin.
+const dessinChicha = (nom) => svg('g', { class: 'chicha' },
+  svg('radialGradient', { id: nom }, svg('stop', { offset: 0, 'stop-color': '#f0a35e', 'stop-opacity': 0.75 }), svg('stop', { offset: 0.45, 'stop-color': '#e8853f', 'stop-opacity': 0.22 }), svg('stop', { offset: 1, 'stop-color': '#e8853f', 'stop-opacity': 0 })),
+  svg('ellipse', { class: 'halo', cx: 110, cy: 101, rx: 34, ry: 20, fill: `url(#${nom})` }),
+  svg('path', { class: 'fin', d: 'M116 155C138 150 158 160 160 179S174 205 185 190 184 154 189 132' }), // tuyau
+  svg('path', { class: 'embout', d: 'M189 132L191.5 112' }),
+  svg('path', { d: 'M91 108H129M93 108C93 117 103 119 105 126H115C117 119 127 117 127 108' }), // tête plate
+  svg('path', { d: 'M80 129.5H140C132 135.5 88 135.5 80 129.5' }), // plateau
+  svg('path', { d: 'M107 134V141C102 144 102 148 107 151V160M113 134V141C118 144 118 148 113 151V160' }), // colonne
+  svg('path', { d: 'M101.5 160H118.5M103 160C103 171 86 175 84 190C83 201 89 207 96 207H124C131 207 137 201 136 190C134 175 117 171 117 160' }), // vase
+  svg('path', { class: 'fin eau', d: 'M84.5 188.5C93 185.5 100 191 110 188.5S127 186 135.5 188.5' }),
+  svg('g', { class: 'bulles' }, svg('circle', { class: 'bulle u1', cx: 104, cy: 201, r: 1.7 }), svg('circle', { class: 'bulle u2', cx: 113, cy: 202, r: 2.2 }), svg('circle', { class: 'bulle u3', cx: 119, cy: 200, r: 1.4 })),
+  svg('g', { class: 'braises' }, svg('rect', { x: 95.5, y: 99.5, width: 8.5, height: 6.5, rx: 1.8 }), svg('rect', { x: 105.75, y: 98.5, width: 8.5, height: 7.5, rx: 1.8 }), svg('rect', { x: 116, y: 99.5, width: 8.5, height: 6.5, rx: 1.8 })));
+// Ruban de fumée : quelques lignes entre deux courbes, qui partent du même point.
+const courbe = (a, b, t) => { const B = b.match(/-?[\d.]+/g); let i = 0; return a.replace(/-?[\d.]+/g, (x) => String(r2(+x + (B[i++] - x) * t))); };
+const ruban = (cls, a, b) => svg('g', { class: cls }, ...[0, 1, 2, 3, 4].map((i) => trait(`brin b${i}`, courbe(a, b, i / 4), { stroke: 'url(#fumee)' })));
+// L'anneau est un fil de fumée : il sort du foyer, s'enroule et se ferme (tracé seulement, voir « ferme » dans le style).
+const embleme = () => svg('svg', { class: 'embleme', viewBox: '0 0 220 210', 'aria-hidden': 'true', focusable: 'false' },
+  svg('linearGradient', { id: 'fumee', gradientUnits: 'userSpaceOnUse', x1: 0, y1: 96, x2: 0, y2: 0 }, svg('stop', { offset: 0, 'stop-color': '#f2f1ee', 'stop-opacity': 0.25 }), svg('stop', { offset: 0.25, 'stop-color': '#f2f1ee' }), svg('stop', { offset: 0.6, 'stop-color': '#f2f1ee', 'stop-opacity': 0.8 }), svg('stop', { offset: 1, 'stop-color': '#f2f1ee', 'stop-opacity': 0 })),
+  svg('g', { class: 'fumee' },
+    ruban('r1', 'M110 96C111 82 88 78 93 59S123 41 115 23 95 8 101 -6', 'M110 96C109 82 106 74 114 58S146 44 141 25 128 8 137 -4'),
+    ruban('r2', 'M110 96C109 84 130 79 126 61S95 44 102 25 122 9 116 -6', 'M110 96C111 83 114 76 107 60S74 46 78 27 92 9 82 -4')),
+  dessinChicha('braise'),
+  svg('circle', { class: 'souffle', cx: 110, cy: 48, r: 29 }),
+  trait('anneau', 'M110 97C112 89 97 77 110 77A29 29 0 1 0 110 19A29 29 0 1 0 110 77'),
+  trait('coche', 'M97.5 49L106.5 58L123.5 39.5'));
+// Un seul bloc du début à la fin : écran d'envoi (« attente »), puis confirmation (« phare ») sans rien recréer.
+let scene = null; // l'envoi en cours, tant que le serveur n'a pas répondu
+let phare = null; // la confirmation : { id, bloc, maj }
+function blocCommande() {
+  const titre = h('h3', {}), ref = h('p', { class: 'phare-ref' }), liste = h('p', { class: 'phare-lignes' }), etat = h('span', {}), texte = h('p', {}), instant = h('p', {}), pied = h('div', {});
+  const bloc = h('article', { class: 'suivi-carte grande' }, embleme(), titre, ref, liste, h('div', { class: 'phare-etat' }, instant, etat, texte), pied);
+  const ecrit = (e, t) => { if (e.textContent !== t) e.textContent = t; };
+  const contient = (c) => { const n = contenu(c); if (liste.textContent !== n.map((x) => x.textContent || x).join('')) liste.replaceChildren(...n); };
+  return { id: null, bloc,
+    attendre(lignes, total, verif) {
+      bloc.classList.add('attente'); etat.hidden = texte.hidden = true;
+      ecrit(titre, verif ? 'On vérifie votre envoi' : 'Envoi de votre commande'); ecrit(ref, `Table ${table}`); contient({ lignes, total });
+      ecrit(instant, 'Un instant, on la transmet à l’équipe.');
+    },
+    patienter() { ecrit(instant, 'C’est un peu long ce soir. Gardez la page ouverte, on s’en occupe.'); return instant.textContent; },
+    maj(c) {
+      this.id = c.id; bloc.id = `suivi-${c.id}`; etat.hidden = texte.hidden = false; instant.hidden = true;
+      bloc.classList.remove('attente'); bloc.classList.add('phare');
+      ecrit(ref, `N° ${c.numero} · Table ${c.table || table} · ${heure(c.creeLe)}`); contient(c);
+      ecrit(titre, TEXTES[c.statut][2]); ecrit(etat, TEXTES[c.statut][0]); ecrit(texte, phrase(c));
+      etat.className = `pastille pastille--${c.statut}`;
+      const b = boutonRecommander(c);
+      if (!b !== !pied.firstChild) pied.replaceChildren(...(b ? [b] : []));
+    } };
+}
+const SCENE_MIN = 700, SCENE_LONGUE = 6000; // ms : la scène ne clignote pas ; au-delà de 6 s, on rassure
+function montrerEnvoi() {
+  scene = blocCommande();
+  scene.attendre(panier.map((l) => ({ q: l.q, n: l.n, d: detailLigne(l).split(' · ').filter(Boolean) })), totalPanier(), incertaine);
+  $('#suivi').classList.add('plein'); // la scène remplit l'écran : rien ne saute quand la confirmation arrive
+  $('#toast').classList.remove('visible');
+  afficherSuivi();
+  surveillerPhare(scene.bloc, true);
+  scrollTo(0, 0);
+  $('#annonce').textContent = 'Envoi de votre commande.';
+  clearTimeout(montrerEnvoi.t);
+  montrerEnvoi.t = setTimeout(() => { if (scene) $('#annonce').textContent = scene.patienter(); }, SCENE_LONGUE);
+}
+// Erreur, pause, refus ou réponse perdue : la scène s'efface et la page revient où elle était.
+function retirerEnvoi(y0) {
+  if (!scene) return;
+  const enHaut = scrollY < 5;
+  clearTimeout(montrerEnvoi.t);
+  scene = null; surveillerPhare(null);
+  $('#suivi').classList.remove('plein'); $('#annonce').textContent = '';
+  afficherSuivi();
+  if (enHaut) scrollTo(0, y0);
+}
+// Confirmation à l'écran : la pastille du bas dirait la même chose par-dessus les boutons, elle attend qu'on descende.
+let phareVu = null;
+function surveillerPhare(bloc, neuf) {
+  if (phareVu) phareVu.disconnect();
+  phareVu = null;
+  document.body.classList.toggle('phare-visible', !!bloc && neuf);
+  if (!bloc || typeof IntersectionObserver !== 'function') return document.body.classList.remove('phare-visible');
+  phareVu = new IntersectionObserver((e) => document.body.classList.toggle('phare-visible', e[e.length - 1].isIntersecting), { rootMargin: '-90px 0px 0px 0px' });
+  phareVu.observe(bloc);
+}
+
+// Carte de fidélité : à 10 tampons, une chicha tête plate offerte (la vedette) ; à 5, un soft ou une tête. Le premier (« pour cette visite, dès 10 € ») ne s'imprime qu'à partir de 10 € commandés ici ;
+// en dessous, une jauge et ce qu'il manque. La page ne sait pas ce qu'il y a sur la carte du client ni ce qu'il paie au
+// comptoir : elle ne parle que des commandes passées ici. Jamais en double avec le merci « addition réglée ».
+const SEUIL_TAMPON = 10;
+let fidelite = null;  // { bloc, maj }
+let imprime = false;  // tampon déjà tombé sous les yeux du client : une seule fois
+// Commandé depuis ce téléphone, à cette table, pendant cette visite : refusées et annulées (« refusee » aussi) exclues.
+const totalVisite = (commandes, miennes, t) => r2(commandes.filter((c) => c.statut !== 'refusee' && c.table === t && miennes.some((m) => m.id === c.id)).reduce((s, c) => s + c.total, 0));
+const etatTampon = (total) => { const manque = Math.max(0, r2(SEUIL_TAMPON - total)); return { manque, reste: r2(manque * 100 / SEUIL_TAMPON), texte: manque ? `Encore ${euros(manque)} et votre tampon est gagné` : '1 tampon à demander en réglant' }; };
+// Neuf places, puis la chicha offerte en grand à la 10e.
+function dessinTampons() {
+  const X = (i) => 24 + 48 * (i % 3), Y = (i) => 26 + 50 * Math.floor(i / 3), rond = (i) => svg('circle', { class: 'rond', cx: X(i), cy: Y(i), r: 20 });
+  const place = (i) => svg('g', {}, rond(i), svg('text', { x: X(i), y: Y(i) + 5.3, 'text-anchor': 'middle' }, String(i + 1)));
+  return svg('svg', { class: 'tampons', viewBox: '0 0 300 158', 'aria-hidden': 'true', focusable: 'false' },
+    rond(0), svg('text', { class: 'un', x: 24, y: 31.3, 'text-anchor': 'middle' }, '1'),
+    svg('path', { class: 'jauge', d: 'M24 6A20 20 0 1 1 24 46A20 20 0 1 1 24 6', pathLength: 100, 'stroke-dashoffset': 104 }),
+    ...[1, 2, 3].map(place),
+    svg('circle', { class: 'rond cinq', cx: 72, cy: 76, r: 20 }),
+    svg('path', { class: 'cadeau', transform: 'translate(-200 42.5)', d: 'M263 27H281V32H263ZM264.5 32H279.5V40H264.5ZM272 27V40M272 27C266 27 264.5 20 268.5 20S272 27 272 27C272 27 271.5 20 275.5 20S278 27 272 27' }),
+    ...[5, 6, 7, 8].map(place),
+    svg('circle', { class: 'dix', cx: 227, cy: 75, r: 66 }), svg('circle', { class: 'dix-fin', cx: 227, cy: 75, r: 61.5 }),
+    svg('path', { class: 'eclat', d: 'M227 141A66 66 0 1 1 227 9A66 66 0 1 1 227 141', pathLength: 100 }),
+    svg('g', { transform: 'translate(116 -52.5) scale(.83)' }, dessinChicha('braise-dix')),
+    svg('g', { class: 'badge' }, svg('circle', { cx: 227, cy: 141, r: 15 }), svg('text', { x: 227, y: 146.6, 'text-anchor': 'middle' }, '10')),
+    svg('circle', { class: 'onde', cx: 24, cy: 26, r: 20 }),
+    // Le Ä du logo (assets/logo.svg), dans un double cercle, posé un peu de travers comme un vrai tampon.
+    svg('g', { class: 'tampon' }, svg('circle', { cx: 24, cy: 26, r: 20 }), svg('circle', { class: 'fin', cx: 24, cy: 26, r: 16.8 }),
+      svg('path', { transform: 'translate(24 26.5) scale(.0213) translate(-994.5 -254)', d: 'M632 700 922.7 0H1065.700L1357 700H1205.900L964.5 79.800H1022L780.7 700ZM775.6 547.8 813.7 429H1152.200L1190.9 547.800ZM979.6-112.600a78.5 78.5 0 1 0-157 0a78.5 78.5 0 1 0 157 0M1166.5-112.600a78.5 78.5 0 1 0-157 0a78.5 78.5 0 1 0 157 0' })));
+}
+const texteCarte = () => (lire('yaya-fidelite', 0) ? 'Ma carte de fidélité' : 'Prendre ma carte gratuite'), carteVue = () => ecrire('yaya-fidelite', 1);
+function carteFidelite() {
+  const dessin = dessinTampons(), jauge = dessin.querySelector('.jauge'), dit = h('p', { class: 'cette-visite' }, '\u00a0');
+  // Jamais ouverte depuis ce téléphone : on invite à la prendre (Rayane, 29/12 : plus de cartes).
+  const lien = h('a', { class: 'btn btn--plein btn--large', href: FIDELITE, target: '_blank', rel: 'noopener', onclick: carteVue }, texteCarte());
+  const bloc = h('aside', { class: 'suivi-fidelite en-cours', 'aria-label': 'Carte de fidélité' }, h('span', { class: 'surtitre' }, 'Carte de fidélité YÄYA'),
+    h('p', { class: 'promesse' }, h('span', {}, '10 tampons ='), ' ', h('b', {}, '1 chicha offerte')), dessin, dit, lien,
+    h('p', { class: 'regle' }, h('span', {}, '1 tampon par visite, dès 10 € d’achats.'), ' ', h('span', {}, 'À 5 tampons : un soft ou une tête offerts.'), ' ', h('span', {}, 'À 10 tampons : une chicha tête plate offerte.')));
+  // secondaire : « Commander autre chose » est mis en avant à sa place (il manque quelque chose pour le tampon).
+  const maj = (total, anime, secondaire) => {
+    const { manque, reste, texte } = etatTampon(total);
+    if (dit.textContent !== texte) dit.textContent = texte;
+    bloc.classList.toggle('en-cours', manque > 0);
+    lien.classList.toggle('btn--plein', !secondaire);
+    if (anime && (manque || !imprime)) { bloc.classList.add('anime'); void bloc.offsetWidth; } // la jauge part d'où elle était
+    if (!manque) imprime = true;
+    jauge.setAttribute('stroke-dashoffset', reste);
+  };
+  // Pendant l'envoi : le lien attend la réponse (ouvrir un autre onglet pourrait la couper).
+  const attendre = (oui) => { bloc.classList.toggle('attente', oui); if (oui) lien.setAttribute('tabindex', '-1'); else lien.removeAttribute('tabindex'); };
+  return { bloc, maj, attendre };
+}
+
+// « Commander autre chose » : retour à la carte, même table. Deux idées au plus, avec les règles du panier (après un vrai
+// plat seulement, jamais après une chicha seule ; photo ou rien) : à boire s'il n'y a rien à boire, un dessert s'il n'y en a pas.
+let encore = null; // { cle, bloc }
+function suggestionsApres() {
+  const lignes = mesCommandes.filter((m) => suivies.some((c) => c.id === m.id && c.statut !== 'refusee')).flatMap((m) => m.lignes ?? []);
+  const g = contenuPanier(lignes), pris = new Set(lignes.map((l) => l.n));
+  const boit = g.boisson || g.chicha || lignes.some((l) => { const a = articles.get(l.n); return a && estBoisson(a); });
+  if (!g.plat) return [];
+  return [[!boit, 'À boire', estBoisson], [!g.dessert, 'Pour finir', estDessert]].map(([oui, raison, genreOk]) => {
+    const a = oui && parVentes([...articles.values()].filter(genreOk)).find((x) => x.photo && !pris.has(x.n) && aProposer(x.n));
+    return a ? { a, raison } : null;
+  }).filter(Boolean);
+}
+function blocEncore() {
+  const L = suggestionsApres(), cle = phare.id + L.map((x) => '|' + x.a.n + prixAffiche(x.a)).join('');
+  if (encore && encore.cle === cle) return encore.bloc;
+  encore = { cle, bloc: h('div', { class: 'encore' },
+    h('button', { class: 'btn btn--large', type: 'button', onclick: retourCarte }, 'Commander autre chose'),
+    L.map(({ a, raison }) => h('div', { class: 'encore-ligne', onclick: () => ouvrirArticle(a.n) },
+      h('span', { class: 'relance-photo' }, photo(mini(a.photo), 240)),
+      h('div', { class: 'relance-corps' }, h('span', { class: 'surtitre' }, raison), h('b', {}, a.n), h('span', { class: 'relance-prix' }, prixAffiche(a))),
+      h('button', { class: 'ajouter mini-plus', type: 'button', 'aria-label': `Ajouter ${a.n}`, onclick: (e) => { e.stopPropagation(); ajouterSuggestion(a.n); } }, '+')))) };
+  return encore.bloc;
+}
+function retourCarte() {
+  const c = $('#carte'), y = c.getBoundingClientRect().top + scrollY - $('#entete').offsetHeight - $('#rubriques').offsetHeight;
+  c.setAttribute('tabindex', '-1');
+  try { c.focus({ preventScroll: true }); } catch {}
+  try { scrollTo({ top: y, behavior: calme() ? 'auto' : 'smooth' }); } catch { scrollTo(0, y); }
+}
+// Pose les blocs voulus sans jamais détacher ceux qui sont déjà en place (détacher relancerait leur animation).
+function poser(zone, blocs) {
+  for (const e of [...zone.children]) if (!blocs.includes(e)) e.remove();
+  let ici = zone.firstChild;
+  for (const b of blocs) if (b === ici) ici = ici.nextSibling; else zone.insertBefore(b, ici);
+}
+const calme = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 function afficherSuivi(commandes, neuve) {
   if (commandes) suivies = [...commandes, ...suivies.filter((s) => !commandes.some((c) => c.id === s.id))].sort((a, b) => b.creeLe.localeCompare(a.creeLe));
+  const envoyee = neuve && scene; // la scène d'envoi devient la confirmation, sur place
+  if (neuve) { scene = null; clearTimeout(montrerEnvoi.t); }
   const visibles = suivies.filter((c) => TEXTES[c.statut] && c.statut !== 'reglee').slice(0, 4);
   const s = $('#suivi');
   // v48 · Addition réglée : un merci et la carte de fidélité, dès que plus rien n'est en cours (avant : la commande disparaissait sans un mot).
-  const merci = !suivies.some((c) => ['nouvelle', 'validee', 'servie'].includes(c.statut)) && suivies.some((c) => c.statut === 'reglee');
-  s.hidden = !visibles.length && !merci;
-  s.replaceChildren(...(merci ? [h('article', { class: 'suivi-carte merci' },
+  const merci = !scene && !suivies.some((c) => ['nouvelle', 'validee', 'servie'].includes(c.statut)) && suivies.some((c) => c.statut === 'reglee');
+  const lu = !neuve && scrollY > 0 && !document.body.classList.contains('fige') ? 1 : null, haut0 = lu == null ? 0 : $('#carte').getBoundingClientRect().top;
+  s.hidden = !visibles.length && !merci && !scene;
+  document.body.classList.toggle('en-envoi', !!scene);
+  const enTete = !scene && !merci && visibles[0] && visibles[0].statut !== 'refusee' ? visibles[0] : null; // refusée en dernier : carte simple, pas de confirmation
+  let bouge = false;
+  if (scene) phare = null;
+  else if (!enTete) { if (phare) surveillerPhare(null); phare = null; s.classList.remove('plein'); }
+  else {
+    if (!phare || phare.id !== enTete.id) {
+      const anime = enTete.id === neuve && !calme();
+      phare = (enTete.id === neuve && envoyee) || blocCommande();
+      phare.maj(enTete);
+      if (anime) phare.bloc.classList.add('anime');
+      dejaVues.add(enTete.id);
+      surveillerPhare(phare.bloc, enTete.id === neuve);
+      bouge = anime;
+      if (anime) setTimeout(() => { for (const e of s.querySelectorAll('.anime')) e.classList.remove('anime'); }, 3000);
+    }
+    phare.maj(enTete);
+  }
+  const montrer = !!scene || (!merci && visibles.some((c) => c.statut !== 'refusee'));
+  if (montrer && !fidelite) fidelite = carteFidelite();
+  const autre = montrer && phare && peutCommander() ? blocEncore() : null, total = totalVisite(suivies, mesCommandes, table), avance = autre && total < SEUIL_TAMPON;
+  if (autre) autre.firstChild.classList.toggle('btn--plein', avance);
+  poser(s, [...(merci ? [h('article', { class: 'suivi-carte merci' },
     h('h3', {}, 'Merci et à bientôt.'),
     h('p', {}, 'Votre addition est réglée. Pensez à faire tamponner votre carte de fidélité au comptoir.'),
-    h('a', { class: 'btn recommander', href: FIDELITE, rel: 'noopener' }, 'Ma carte de fidélité'))] : []), ...visibles.map((c) => {
-    const longue = c.statut === 'nouvelle' && attendDepuis(c) > ATTENTE_LONGUE;
-    const encore = ['validee', 'servie'].includes(c.statut) && peutCommander() && aRecommander(c).length;
+    h('a', { class: 'btn recommander', href: FIDELITE, rel: 'noopener', onclick: carteVue }, texteCarte()))] : []), ...(scene ? [scene.bloc] : []), ...visibles.map((c) => {
+    if (c === enTete) return phare.bloc;
     const entre = !dejaVues.has(c.id); dejaVues.add(c.id);
-    return h('article', { class: `suivi-carte${c.id === neuve ? ' neuve' : ''}${entre ? ' entre' : ''}`, id: `suivi-${c.id}` },
+    return h('article', { class: `suivi-carte${entre ? ' entre' : ''}`, id: `suivi-${c.id}` },
       h('header', {}, h('h3', {}, `Commande n° ${c.numero} · ${heure(c.creeLe)}`), h('span', { class: `pastille pastille--${c.statut}` }, TEXTES[c.statut][0])),
-      h('p', {}, longue ? 'Toujours en attente ? Faites signe à un serveur.' : TEXTES[c.statut][1]),
-      h('p', {}, c.lignes.map((l) => `${l.q} × ${l.n}${l.d?.length ? ` (${l.d.join(', ')})` : ''}`).join(', ') + ' · ', h('b', { class: 'prix-suivi' }, euros(c.total))),
-      encore ? h('button', { class: 'btn recommander', type: 'button', onclick: () => recommander(c) }, 'Recommander la même chose') : null);
-  }));
+      h('p', {}, message(c)),
+      h('p', {}, contenu(c)), boutonRecommander(c));
+  }), ...(montrer ? [fidelite.bloc] : []), ...(autre ? [autre] : [])]);
+  if (montrer) { fidelite.attendre(!!scene); if (!scene || total) fidelite.maj(total, bouge, avance); }
+  if (lu != null) { const d = $('#carte').getBoundingClientRect().top - haut0; if (Math.abs(d) > 1 && haut0 < innerHeight / 3) scrollBy(0, d); }
   afficherPastille();
 }
 // Pastille fixe en bas de l'écran : la dernière commande en cours, toujours visible, même en bas de la carte.
 function afficherPastille() {
+  if (scene) return pastilleEnvoi(true);
   const c = suivies.find((x) => x.statut === 'nouvelle' || x.statut === 'validee');
   const p = $('#pastille');
   p.hidden = !c;
@@ -1124,7 +1285,7 @@ function afficherPastille() {
   p.className = `pastille-suivi pastille-suivi--${c.statut}${longue ? ' longue' : ''}`;
   p.replaceChildren(h('span', { class: 'point', 'aria-hidden': 'true' }),
     h('span', {}, `Commande n° ${c.numero} · `, h('b', {}, longue ? 'faites signe à un serveur' : c.statut === 'nouvelle' ? 'en attente' : 'acceptée')));
-  p.onclick = () => document.getElementById(`suivi-${c.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  p.onclick = () => document.getElementById(`suivi-${c.id}`)?.scrollIntoView({ behavior: calme() ? 'auto' : 'smooth', block: 'center' });
 }
 async function suivre() {
   clearTimeout(suivre.t);
@@ -1139,7 +1300,7 @@ async function suivre() {
       const p = $('#pastille'); p.classList.remove('change'); void p.offsetWidth; p.classList.add('change');
     }
     // L'équipe a mis les QR en pause, ou le service a fini : la page se remet en lecture seule.
-    if (etat && donnees && (etat.ouvert !== donnees.etat.ouvert)) { donnees.etat = etat; afficherBandeau(); afficherBarre(); if (!etat.ouvert) chargerCarte.t = setTimeout(chargerCarte, 30000); }
+    if (etat && donnees && (etat.ouvert !== donnees.etat.ouvert)) { donnees.etat = etat; afficherBandeau(); afficherBarre(); afficherSuivi(); if (!etat.ouvert) chargerCarte.t = setTimeout(chargerCarte, 30000); }
     if (!commandes.some((c) => c.statut === 'nouvelle' || c.statut === 'validee')) {
       // v48 : servie, pas encore réglée : une relecture par minute, page visible, pour afficher le merci.
       if (commandes.some((c) => c.statut === 'servie') && !document.hidden) suivre.t = setTimeout(suivre, 60000);
